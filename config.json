@@ -21,5 +21,10 @@
       "curl_ratio": 0.88,
       "sensitivity": 1.0
     }
+  },
+  "snap": {
+    "enabled": true,
+    "edge_margin": 55,
+    "preview": true
   }
 }
