@@ -1,0 +1,25 @@
+{
+  "camera": {
+    "index": 0,
+    "width": 1280,
+    "height": 720
+  },
+  "display": {
+    "show_landmarks": true,
+    "window_name": "GestureControl"
+  },
+  "detection": {
+    "model_complexity": 0,
+    "min_detection_confidence": 0.65,
+    "min_tracking_confidence": 0.65,
+    "stable_frames": 4,
+    "missing_frames_to_reset": 8
+  },
+  "gestures": {
+    "open_palm": {
+      "enabled": true,
+      "action": "open_notepad",
+      "thumb_min_distance": 0.08
+    }
+  }
+}
