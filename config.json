@@ -16,10 +16,10 @@
     "missing_frames_to_reset": 8
   },
   "gestures": {
-    "open_palm": {
+    "fist": {
       "enabled": true,
-      "action": "open_notepad",
-      "thumb_min_distance": 0.08
+      "curl_ratio": 0.88,
+      "sensitivity": 1.0
     }
   }
 }
