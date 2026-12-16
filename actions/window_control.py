@@ -7,6 +7,7 @@ user32 = ctypes.WinDLL("user32", use_last_error=True)
 SWP_NOSIZE = 0x0001
 SWP_NOZORDER = 0x0004
 SWP_NOACTIVATE = 0x0010
+SPI_GETWORKAREA = 0x0030
 
 user32.GetForegroundWindow.restype = wintypes.HWND
 user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
@@ -25,6 +26,21 @@ user32.IsWindow.argtypes = [wintypes.HWND]
 user32.IsWindow.restype = wintypes.BOOL
 user32.GetSystemMetrics.argtypes = [ctypes.c_int]
 user32.GetSystemMetrics.restype = ctypes.c_int
+user32.SystemParametersInfoW.argtypes = [
+    wintypes.UINT, wintypes.UINT, ctypes.c_void_p, wintypes.UINT
+]
+user32.SystemParametersInfoW.restype = wintypes.BOOL
+
+
+def get_work_area() -> tuple[int, int, int, int]:
+    """Return the primary monitor work area, excluding the taskbar."""
+    rect = wintypes.RECT()
+    if user32.SystemParametersInfoW(
+        SPI_GETWORKAREA, 0, ctypes.byref(rect), 0
+    ):
+        return rect.left, rect.top, rect.right, rect.bottom
+
+    return 0, 0, user32.GetSystemMetrics(0), user32.GetSystemMetrics(1)
 
 
 def get_foreground_window():
@@ -47,6 +63,75 @@ def get_foreground_window():
         return None
 
     return hwnd, rect, title
+
+
+def get_snap_zone(hwnd, edge_margin: int = 55):
+    """Return a snap zone when the window is close to a screen edge/corner."""
+    if not hwnd or not user32.IsWindow(hwnd):
+        return None
+
+    rect = wintypes.RECT()
+    if not user32.GetWindowRect(hwnd, ctypes.byref(rect)):
+        return None
+
+    left, top, right, bottom = get_work_area()
+    near_left = rect.left <= left + edge_margin
+    near_right = rect.right >= right - edge_margin
+    near_top = rect.top <= top + edge_margin
+    near_bottom = rect.bottom >= bottom - edge_margin
+
+    if near_left and near_top:
+        return "top_left"
+    if near_right and near_top:
+        return "top_right"
+    if near_left and near_bottom:
+        return "bottom_left"
+    if near_right and near_bottom:
+        return "bottom_right"
+    if near_left:
+        return "left"
+    if near_right:
+        return "right"
+
+    return None
+
+
+def get_snap_rect(zone: str):
+    """Return (x, y, width, height) for a snap zone."""
+    left, top, right, bottom = get_work_area()
+    width = right - left
+    height = bottom - top
+    half_width = width // 2
+    half_height = height // 2
+
+    rectangles = {
+        "left": (left, top, half_width, height),
+        "right": (left + half_width, top, width - half_width, height),
+        "top_left": (left, top, half_width, half_height),
+        "top_right": (left + half_width, top, width - half_width, half_height),
+        "bottom_left": (left, top + half_height, half_width, height - half_height),
+        "bottom_right": (
+            left + half_width, top + half_height,
+            width - half_width, height - half_height,
+        ),
+    }
+    return rectangles.get(zone)
+
+
+def snap_window(hwnd, zone: str) -> bool:
+    """Resize and position a window in the selected snap zone."""
+    if not hwnd or not user32.IsWindow(hwnd):
+        return False
+
+    target = get_snap_rect(zone)
+    if target is None:
+        return False
+
+    x, y, width, height = target
+    return bool(user32.SetWindowPos(
+        hwnd, None, x, y, width, height,
+        SWP_NOZORDER | SWP_NOACTIVATE,
+    ))
 
 
 def move_window(hwnd, x: int, y: int) -> bool:
