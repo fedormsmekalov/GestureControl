@@ -75,10 +75,15 @@ def get_snap_zone(hwnd, edge_margin: int = 55):
         return None
 
     left, top, right, bottom = get_work_area()
-    near_left = rect.left <= left + edge_margin
-    near_right = rect.right >= right - edge_margin
+    center_x = (rect.left + rect.right) // 2
+    near_left = rect.left <= left + edge_margin and center_x < (left + right) // 2
+    near_right = rect.right >= right - edge_margin and center_x >= (left + right) // 2
     near_top = rect.top <= top + edge_margin
     near_bottom = rect.bottom >= bottom - edge_margin
+
+    # Touching only the top edge in the middle must not maximize/snap the window.
+    if near_top and not near_left and not near_right:
+        return None
 
     if near_left and near_top:
         return "top_left"
