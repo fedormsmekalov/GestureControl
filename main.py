@@ -6,17 +6,63 @@ from pathlib import Path
 import cv2
 import mediapipe as mp
 
-from actions.window_control import get_foreground_window, move_window
+from actions.window_control import (
+    get_foreground_window,
+    get_snap_rect,
+    get_snap_zone,
+    move_window,
+    snap_window,
+)
 from gestures.fist import FistGesture
 
 
 ROOT_DIR = Path(__file__).resolve().parent
 CONFIG_PATH = ROOT_DIR / "config.json"
 
+SNAP_LABELS = {
+    "left": "LEFT HALF",
+    "right": "RIGHT HALF",
+    "top_left": "TOP-LEFT QUARTER",
+    "top_right": "TOP-RIGHT QUARTER",
+    "bottom_left": "BOTTOM-LEFT QUARTER",
+    "bottom_right": "BOTTOM-RIGHT QUARTER",
+}
+
 
 def load_config() -> dict:
     with CONFIG_PATH.open("r", encoding="utf-8") as file:
         return json.load(file)
+
+
+def draw_snap_preview(frame, zone: str) -> None:
+    """Show the selected screen area as an overlay in the camera preview."""
+    if zone is None:
+        return
+
+    target = get_snap_rect(zone)
+    if target is None:
+        return
+
+    x, y, width, height = target
+    frame_height, frame_width = frame.shape[:2]
+    screen_width = ctypes.windll.user32.GetSystemMetrics(0)
+    screen_height = ctypes.windll.user32.GetSystemMetrics(1)
+
+    x1 = max(0, min(frame_width - 1, round(x / screen_width * frame_width)))
+    y1 = max(0, min(frame_height - 1, round(y / screen_height * frame_height)))
+    x2 = max(0, min(frame_width - 1, round((x + width) / screen_width * frame_width)))
+    y2 = max(0, min(frame_height - 1, round((y + height) / screen_height * frame_height)))
+
+    overlay = frame.copy()
+    cv2.rectangle(overlay, (x1, y1), (x2, y2), (0, 210, 255), -1)
+    cv2.addWeighted(overlay, 0.22, frame, 0.78, 0, frame)
+    cv2.rectangle(frame, (x1, y1), (x2, y2), (0, 210, 255), 3)
+
+    label = SNAP_LABELS.get(zone, zone.upper())
+    cv2.putText(
+        frame, label, (max(12, x1 + 12), max(28, y1 + 32)),
+        cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 210, 255), 2,
+    )
 
 
 def main() -> None:
@@ -30,6 +76,7 @@ def main() -> None:
     display_config = config["display"]
     detection_config = config["detection"]
     fist_config = config["gestures"]["fist"]
+    snap_config = config.get("snap", {})
 
     if not fist_config.get("enabled", False):
         print("Жест fist отключён в config.json.")
@@ -39,6 +86,8 @@ def main() -> None:
     stable_frames_required = max(1, detection_config["stable_frames"])
     missing_frames_to_reset = max(1, detection_config["missing_frames_to_reset"])
     sensitivity = fist_config["sensitivity"]
+    snap_enabled = snap_config.get("enabled", True)
+    snap_edge_margin = max(1, snap_config.get("edge_margin", 55))
 
     camera = cv2.VideoCapture(camera_config["index"])
     camera.set(cv2.CAP_PROP_FRAME_WIDTH, camera_config["width"])
@@ -59,6 +108,7 @@ def main() -> None:
     start_hand_position = None
     start_window_position = None
     target_title = ""
+    snap_candidate = None
 
     try:
         with mp_hands.Hands(
@@ -101,7 +151,7 @@ def main() -> None:
                     if drag_window is not None:
                         missing_frames += 1
 
-                # Capture the currently active application once the fist is stable.
+                # Capture the active application after a stable fist is detected.
                 if (
                     fist_frames >= stable_frames_required
                     and drag_window is None
@@ -112,11 +162,13 @@ def main() -> None:
                         drag_window, rect, target_title = target
                         start_hand_position = hand_position
                         start_window_position = (rect.left, rect.top)
+                        snap_candidate = None
                         print(f"Перетаскивание окна: {target_title}")
                     else:
                         print("Не удалось выбрать активное окно. Сначала активируйте нужное окно.")
 
-                # Move the captured window by the hand's displacement from the fist start.
+                # Move the window while the fist is held, and continuously update
+                # the snap candidate from the window's actual position.
                 if drag_window is not None and fist_detected and hand_position is not None:
                     dx = (hand_position[0] - start_hand_position[0]) * screen_width * sensitivity
                     dy = (hand_position[1] - start_hand_position[1]) * screen_height * sensitivity
@@ -126,25 +178,46 @@ def main() -> None:
                     if not move_window(drag_window, new_x, new_y):
                         drag_window = None
                         target_title = ""
+                        snap_candidate = None
+                    elif snap_enabled:
+                        snap_candidate = get_snap_zone(drag_window, snap_edge_margin)
+                    else:
+                        snap_candidate = None
 
-                # Release after the fist has been open or lost for enough frames.
+                # Releasing (or losing) the fist ends the drag. Snap to the
+                # last selected zone only at this point.
                 if drag_window is not None and missing_frames >= missing_frames_to_reset:
-                    print(f"Перетаскивание завершено: {target_title}")
+                    if snap_candidate is not None and snap_enabled:
+                        if snap_window(drag_window, snap_candidate):
+                            print(f"Окно закреплено: {SNAP_LABELS[snap_candidate]}")
+                        else:
+                            print("Не удалось закрепить окно.")
+                    else:
+                        print(f"Перетаскивание завершено: {target_title}")
+
                     drag_window = None
                     start_hand_position = None
                     start_window_position = None
                     target_title = ""
+                    snap_candidate = None
                     missing_frames = 0
 
                 if drag_window is not None:
-                    status = f"DRAGGING: {target_title[:32]}"
-                    status_color = (0, 255, 0)
+                    if snap_candidate:
+                        status = f"RELEASE TO SNAP: {SNAP_LABELS[snap_candidate]}"
+                        status_color = (0, 210, 255)
+                    else:
+                        status = f"DRAGGING: {target_title[:32]}"
+                        status_color = (0, 255, 0)
                 elif fist_detected:
                     status = "FIST: preparing..."
                     status_color = (0, 200, 255)
                 else:
                     status = "Make a fist to grab active window"
                     status_color = (255, 255, 255)
+
+                if drag_window is not None and snap_candidate and snap_config.get("preview", True):
+                    draw_snap_preview(frame, snap_candidate)
 
                 cv2.putText(
                     frame,
