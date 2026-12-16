@@ -1,3 +1,4 @@
+import ctypes
 import json
 import sys
 from pathlib import Path
@@ -5,8 +6,8 @@ from pathlib import Path
 import cv2
 import mediapipe as mp
 
-from actions.applications import open_notepad
-from gestures.open_palm import OpenPalmGesture
+from actions.window_control import get_foreground_window, move_window
+from gestures.fist import FistGesture
 
 
 ROOT_DIR = Path(__file__).resolve().parent
@@ -28,18 +29,16 @@ def main() -> None:
     camera_config = config["camera"]
     display_config = config["display"]
     detection_config = config["detection"]
-    open_palm_config = config["gestures"]["open_palm"]
+    fist_config = config["gestures"]["fist"]
 
-    if not open_palm_config.get("enabled", False):
-        print("Жест open_palm отключён в config.json.")
+    if not fist_config.get("enabled", False):
+        print("Жест fist отключён в config.json.")
         return
 
-    gesture = OpenPalmGesture(
-        thumb_min_distance=open_palm_config["thumb_min_distance"]
-    )
-
+    gesture = FistGesture(curl_ratio=fist_config["curl_ratio"])
     stable_frames_required = max(1, detection_config["stable_frames"])
     missing_frames_to_reset = max(1, detection_config["missing_frames_to_reset"])
+    sensitivity = fist_config["sensitivity"]
 
     camera = cv2.VideoCapture(camera_config["index"])
     camera.set(cv2.CAP_PROP_FRAME_WIDTH, camera_config["width"])
@@ -51,10 +50,15 @@ def main() -> None:
 
     mp_hands = mp.solutions.hands
     mp_drawing = mp.solutions.drawing_utils
+    screen_width = ctypes.windll.user32.GetSystemMetrics(0)
+    screen_height = ctypes.windll.user32.GetSystemMetrics(1)
 
-    detected_frames = 0
+    fist_frames = 0
     missing_frames = 0
-    gesture_is_active = False
+    drag_window = None
+    start_hand_position = None
+    start_window_position = None
+    target_title = ""
 
     try:
         with mp_hands.Hands(
@@ -74,11 +78,13 @@ def main() -> None:
                 rgb_frame = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
                 results = hands.process(rgb_frame)
 
-                gesture_detected = False
+                fist_detected = False
+                hand_position = None
 
                 if results.multi_hand_landmarks:
                     hand_landmarks = results.multi_hand_landmarks[0]
-                    gesture_detected = gesture.detect(hand_landmarks)
+                    fist_detected = gesture.detect(hand_landmarks)
+                    hand_position = gesture.get_position(hand_landmarks)
 
                     if display_config["show_landmarks"]:
                         mp_drawing.draw_landmarks(
@@ -87,42 +93,68 @@ def main() -> None:
                             mp_hands.HAND_CONNECTIONS,
                         )
 
-                if gesture_detected:
-                    detected_frames += 1
+                if fist_detected:
+                    fist_frames += 1
                     missing_frames = 0
                 else:
-                    detected_frames = 0
-                    missing_frames += 1
+                    fist_frames = 0
+                    if drag_window is not None:
+                        missing_frames += 1
 
-                # Require several consecutive frames to avoid accidental triggers.
-                if detected_frames >= stable_frames_required and not gesture_is_active:
-                    gesture_is_active = True
-                    action_name = open_palm_config.get("action")
-
-                    if action_name == "open_notepad":
-                        try:
-                            open_notepad()
-                            print("Открытая ладонь: запущен Блокнот.")
-                        except OSError as error:
-                            print(f"Не удалось запустить Блокнот: {error}")
+                # Capture the currently active application once the fist is stable.
+                if (
+                    fist_frames >= stable_frames_required
+                    and drag_window is None
+                    and hand_position is not None
+                ):
+                    target = get_foreground_window()
+                    if target is not None:
+                        drag_window, rect, target_title = target
+                        start_hand_position = hand_position
+                        start_window_position = (rect.left, rect.top)
+                        print(f"Перетаскивание окна: {target_title}")
                     else:
-                        print(f"Неизвестное действие: {action_name}")
+                        print("Не удалось выбрать активное окно. Сначала активируйте нужное окно.")
 
-                # A short tracking dropout does not re-arm the gesture.
-                if missing_frames >= missing_frames_to_reset:
-                    gesture_is_active = False
+                # Move the captured window by the hand's displacement from the fist start.
+                if drag_window is not None and fist_detected and hand_position is not None:
+                    dx = (hand_position[0] - start_hand_position[0]) * screen_width * sensitivity
+                    dy = (hand_position[1] - start_hand_position[1]) * screen_height * sensitivity
+                    new_x = round(start_window_position[0] + dx)
+                    new_y = round(start_window_position[1] + dy)
 
-                status = "OPEN PALM" if gesture_is_active else "Show an open palm"
+                    if not move_window(drag_window, new_x, new_y):
+                        drag_window = None
+                        target_title = ""
+
+                # Release after the fist has been open or lost for enough frames.
+                if drag_window is not None and missing_frames >= missing_frames_to_reset:
+                    print(f"Перетаскивание завершено: {target_title}")
+                    drag_window = None
+                    start_hand_position = None
+                    start_window_position = None
+                    target_title = ""
+                    missing_frames = 0
+
+                if drag_window is not None:
+                    status = f"DRAGGING: {target_title[:32]}"
+                    status_color = (0, 255, 0)
+                elif fist_detected:
+                    status = "FIST: preparing..."
+                    status_color = (0, 200, 255)
+                else:
+                    status = "Make a fist to grab active window"
+                    status_color = (255, 255, 255)
+
                 cv2.putText(
                     frame,
                     status,
                     (20, 40),
                     cv2.FONT_HERSHEY_SIMPLEX,
-                    0.9,
-                    (0, 255, 0) if gesture_is_active else (255, 255, 255),
+                    0.65,
+                    status_color,
                     2,
                 )
-
                 cv2.imshow(display_config["window_name"], frame)
 
                 if cv2.waitKey(1) & 0xFF == ord("q"):
