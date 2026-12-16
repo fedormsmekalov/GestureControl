@@ -104,6 +104,7 @@ def main() -> None:
 
     fist_frames = 0
     missing_frames = 0
+    hand_lost_frames = 0
     drag_window = None
     start_hand_position = None
     start_window_position = None
@@ -130,6 +131,7 @@ def main() -> None:
 
                 fist_detected = False
                 hand_position = None
+                hand_present = bool(results.multi_hand_landmarks)
 
                 if results.multi_hand_landmarks:
                     hand_landmarks = results.multi_hand_landmarks[0]
@@ -146,10 +148,19 @@ def main() -> None:
                 if fist_detected:
                     fist_frames += 1
                     missing_frames = 0
+                    hand_lost_frames = 0
                 else:
                     fist_frames = 0
                     if drag_window is not None:
-                        missing_frames += 1
+                        if hand_present:
+                            # An open hand means an intentional release.
+                            missing_frames += 1
+                            hand_lost_frames = 0
+                        else:
+                            # Losing the hand is not a snap gesture. Stop safely
+                            # without snapping the window to the bottom edge.
+                            hand_lost_frames += 1
+                            missing_frames = 0
 
                 # Capture the active application after a stable fist is detected.
                 if (
@@ -184,8 +195,7 @@ def main() -> None:
                     else:
                         snap_candidate = None
 
-                # Releasing (or losing) the fist ends the drag. Snap to the
-                # last selected zone only at this point.
+                # A visible open hand releases and optionally snaps the window.
                 if drag_window is not None and missing_frames >= missing_frames_to_reset:
                     if snap_candidate is not None and snap_enabled:
                         if snap_window(drag_window, snap_candidate):
@@ -201,6 +211,18 @@ def main() -> None:
                     target_title = ""
                     snap_candidate = None
                     missing_frames = 0
+                    hand_lost_frames = 0
+
+                # If the hand disappears from the camera, finish without snapping.
+                if drag_window is not None and hand_lost_frames >= missing_frames_to_reset:
+                    print(f"Рука потеряна — окно оставлено на месте: {target_title}")
+                    drag_window = None
+                    start_hand_position = None
+                    start_window_position = None
+                    target_title = ""
+                    snap_candidate = None
+                    missing_frames = 0
+                    hand_lost_frames = 0
 
                 if drag_window is not None:
                     if snap_candidate:
