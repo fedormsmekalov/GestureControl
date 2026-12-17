@@ -72,7 +72,7 @@ def get_foreground_window():
 
 
 def get_snap_zone(hwnd, edge_margin: int = 55):
-    """Return a snap zone when the window is close to a screen edge/corner."""
+    """Detect only deliberate edge/corner positions; ignore top/bottom center."""
     if not hwnd or not user32.IsWindow(hwnd):
         return None
 
@@ -81,31 +81,36 @@ def get_snap_zone(hwnd, edge_margin: int = 55):
         return None
 
     left, top, right, bottom = get_work_area()
-    center_x = (rect.left + rect.right) // 2
-    near_left = rect.left <= left + edge_margin and center_x < (left + right) // 2
-    near_right = rect.right >= right - edge_margin and center_x >= (left + right) // 2
-    near_top = rect.top <= top + edge_margin
-    near_bottom = rect.bottom >= bottom - edge_margin
+    work_width = right - left
+    work_height = bottom - top
+    half_x = left + work_width // 2
+    half_y = top + work_height // 2
 
-    # Touching only the top edge in the middle must not maximize/snap the window.
-    if near_top and not near_left and not near_right:
-        return None
+    # Compare the window's top-left corner with the four quarter-screen
+    # anchor positions. This avoids treating a centered window that merely
+    # touches the top or bottom edge as a snap target.
+    near_left_column = abs(rect.left - left) <= edge_margin
+    near_right_column = abs(rect.left - half_x) <= edge_margin
+    near_top_row = abs(rect.top - top) <= edge_margin
+    near_bottom_row = abs(rect.top - half_y) <= edge_margin
 
-    if near_left and near_top:
+    if near_top_row and near_left_column:
         return "top_left"
-    if near_right and near_top:
+    if near_top_row and near_right_column:
         return "top_right"
-    if near_left and near_bottom:
+    if near_bottom_row and near_left_column:
         return "bottom_left"
-    if near_right and near_bottom:
+    if near_bottom_row and near_right_column:
         return "bottom_right"
-    if near_left:
+
+    # Side halves are selected only when the window is near a side anchor
+    # and vertically away from both corner rows.
+    if near_left_column and rect.top > top + edge_margin and rect.bottom < bottom - edge_margin:
         return "left"
-    if near_right:
+    if near_right_column and rect.top > top + edge_margin and rect.bottom < bottom - edge_margin:
         return "right"
 
     return None
-
 
 def get_snap_rect(zone: str):
     """Return (x, y, width, height) for a snap zone."""
