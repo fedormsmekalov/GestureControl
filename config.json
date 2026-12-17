@@ -19,7 +19,8 @@
     "fist": {
       "enabled": true,
       "curl_ratio": 0.88,
-      "sensitivity": 2.2
+      "sensitivity": 2.2,
+      "smoothing": 0.25
     }
   },
   "snap": {
