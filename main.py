@@ -10,6 +10,8 @@ from actions.window_control import (
     get_foreground_window,
     get_snap_rect,
     get_snap_zone,
+    get_release_action,
+    apply_release_action,
     move_window,
     prepare_window_for_drag,
     snap_window,
@@ -228,7 +230,12 @@ def main() -> None:
                         else:
                             print("Не удалось закрепить окно.")
                     else:
-                        print(f"Перетаскивание завершено: {target_title}")
+                        release_action = get_release_action(drag_window, snap_edge_margin)
+                        if release_action and apply_release_action(drag_window, release_action):
+                            action_label = "развёрнуто на весь экран" if release_action == "maximize" else "свёрнуто"
+                            print(f"Окно {action_label}: {target_title}")
+                        else:
+                            print(f"Перетаскивание завершено: {target_title}")
 
                     drag_window = None
                     start_hand_position = None
