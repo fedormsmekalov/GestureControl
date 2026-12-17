@@ -112,6 +112,50 @@ def get_snap_zone(hwnd, edge_margin: int = 55):
 
     return None
 
+def get_release_action(hwnd, edge_margin: int = 70):
+    """Return 'minimize', 'maximize', or None based on the released window position."""
+    if not hwnd or not user32.IsWindow(hwnd):
+        return None
+
+    rect = wintypes.RECT()
+    if not user32.GetWindowRect(hwnd, ctypes.byref(rect)):
+        return None
+
+    left, top, right, bottom = get_work_area()
+    center_x = (rect.left + rect.right) // 2
+    center_y = (rect.top + rect.bottom) // 2
+    work_width = right - left
+    work_height = bottom - top
+
+    # Releasing at the bottom-center minimizes the window. Corner positions
+    # are handled separately by get_snap_zone() before this function is called.
+    horizontal_center = left + work_width * 0.30 <= center_x <= left + work_width * 0.70
+    if rect.bottom >= bottom - edge_margin and horizontal_center:
+        return "minimize"
+
+    # Releasing in the central area maximizes the window.
+    central_x = left + work_width * 0.30 <= center_x <= left + work_width * 0.70
+    central_y = top + work_height * 0.25 <= center_y <= top + work_height * 0.75
+    if central_x and central_y:
+        return "maximize"
+
+    return None
+
+
+def apply_release_action(hwnd, action: str) -> bool:
+    """Apply a standard Windows minimize/maximize action."""
+    if not hwnd or not user32.IsWindow(hwnd):
+        return False
+
+    if action == "minimize":
+        user32.ShowWindow(hwnd, 6)  # SW_MINIMIZE
+        return True
+    if action == "maximize":
+        user32.ShowWindow(hwnd, 3)  # SW_MAXIMIZE
+        return True
+    return False
+
+
 def get_snap_rect(zone: str):
     """Return (x, y, width, height) for a snap zone."""
     left, top, right, bottom = get_work_area()
@@ -161,12 +205,11 @@ def move_window(hwnd, x: int, y: int) -> bool:
 
     width = rect.right - rect.left
     height = rect.bottom - rect.top
-    screen_width = user32.GetSystemMetrics(0)
-    screen_height = user32.GetSystemMetrics(1)
+    left, top, right, bottom = get_work_area()
 
-    # Keep at least a small part of the window reachable on screen.
-    x = max(-width + 80, min(x, screen_width - 80))
-    y = max(0, min(y, screen_height - 40))
+    # Keep the whole dragged window inside the usable desktop area.
+    x = max(left, min(x, right - width))
+    y = max(top, min(y, bottom - height))
 
     return bool(user32.SetWindowPos(
         hwnd, None, x, y, 0, 0,
