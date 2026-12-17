@@ -11,6 +11,7 @@ from actions.window_control import (
     get_snap_rect,
     get_snap_zone,
     move_window,
+    prepare_window_for_drag,
     snap_window,
 )
 from gestures.fist import FistGesture
@@ -170,11 +171,19 @@ def main() -> None:
                 ):
                     target = get_foreground_window()
                     if target is not None:
-                        drag_window, rect, target_title = target
-                        start_hand_position = hand_position
-                        start_window_position = (rect.left, rect.top)
-                        snap_candidate = None
-                        print(f"Перетаскивание окна: {target_title}")
+                        candidate_hwnd, _, candidate_title = target
+                        resized_rect = prepare_window_for_drag(candidate_hwnd)
+                        if resized_rect is not None:
+                            drag_window = candidate_hwnd
+                            target_title = candidate_title
+                            start_hand_position = hand_position
+                            # Start movement from the resized window position.
+                            # Its dimensions remain quarter-screen for the whole drag.
+                            start_window_position = (resized_rect.left, resized_rect.top)
+                            snap_candidate = None
+                            print(f"Перетаскивание окна (размер 1/4 экрана): {target_title}")
+                        else:
+                            print("Не удалось подготовить окно к перетаскиванию.")
                     else:
                         print("Не удалось выбрать активное окно. Сначала активируйте нужное окно.")
 
