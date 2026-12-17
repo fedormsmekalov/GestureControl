@@ -161,3 +161,39 @@ def move_window(hwnd, x: int, y: int) -> bool:
         hwnd, None, x, y, 0, 0,
         SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
     ))
+
+
+def prepare_window_for_drag(hwnd):
+    """Restore a window if needed, resize it to a quarter-screen, and return its new rect."""
+    if not hwnd or not user32.IsWindow(hwnd):
+        return None
+
+    # A maximized/minimized window must be restored before resizing.
+    if user32.IsZoomed(hwnd) or user32.IsIconic(hwnd):
+        user32.ShowWindow(hwnd, 9)  # SW_RESTORE
+
+    rect = wintypes.RECT()
+    if not user32.GetWindowRect(hwnd, ctypes.byref(rect)):
+        return None
+
+    left, top, right, bottom = get_work_area()
+    work_width = right - left
+    work_height = bottom - top
+    quarter_width = max(320, work_width // 2)
+    quarter_height = max(240, work_height // 2)
+
+    # Keep the current top-left as the drag anchor, but keep the whole
+    # quarter-sized window inside the work area.
+    x = max(left, min(rect.left, right - quarter_width))
+    y = max(top, min(rect.top, bottom - quarter_height))
+
+    if not user32.SetWindowPos(
+        hwnd, None, x, y, quarter_width, quarter_height,
+        SWP_NOZORDER | SWP_NOACTIVATE,
+    ):
+        return None
+
+    updated_rect = wintypes.RECT()
+    if not user32.GetWindowRect(hwnd, ctypes.byref(updated_rect)):
+        return None
+    return updated_rect
