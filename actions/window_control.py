@@ -7,9 +7,17 @@ user32 = ctypes.WinDLL("user32", use_last_error=True)
 SWP_NOSIZE = 0x0001
 SWP_NOZORDER = 0x0004
 SWP_NOACTIVATE = 0x0010
+GW_HWNDNEXT = 2
+SW_MINIMIZE = 6
 SPI_GETWORKAREA = 0x0030
 
 user32.GetForegroundWindow.restype = wintypes.HWND
+user32.GetWindow.argtypes = [wintypes.HWND, wintypes.UINT]
+user32.GetWindow.restype = wintypes.HWND
+user32.IsWindowVisible.argtypes = [wintypes.HWND]
+user32.IsWindowVisible.restype = wintypes.BOOL
+user32.SetForegroundWindow.argtypes = [wintypes.HWND]
+user32.SetForegroundWindow.restype = wintypes.BOOL
 user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
 user32.GetWindowRect.restype = wintypes.BOOL
 user32.GetWindowTextLengthW.argtypes = [wintypes.HWND]
@@ -148,7 +156,22 @@ def apply_release_action(hwnd, action: str) -> bool:
         return False
 
     if action == "minimize":
-        user32.ShowWindow(hwnd, 6)  # SW_MINIMIZE
+        # Find the next eligible top-level window in the z-order before
+        # minimizing, so it can receive focus just like in a normal minimize.
+        next_window = user32.GetWindow(hwnd, GW_HWNDNEXT)
+        while next_window:
+            if user32.IsWindowVisible(next_window) and not user32.IsIconic(next_window):
+                title_length = user32.GetWindowTextLengthW(next_window)
+                title_buffer = ctypes.create_unicode_buffer(title_length + 1)
+                user32.GetWindowTextW(next_window, title_buffer, len(title_buffer))
+                title = title_buffer.value
+                if title and "GestureControl" not in title:
+                    break
+            next_window = user32.GetWindow(next_window, GW_HWNDNEXT)
+
+        user32.ShowWindow(hwnd, SW_MINIMIZE)
+        if next_window:
+            user32.SetForegroundWindow(next_window)
         return True
     if action == "maximize":
         user32.ShowWindow(hwnd, 3)  # SW_MAXIMIZE
