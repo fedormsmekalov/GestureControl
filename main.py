@@ -89,6 +89,7 @@ def main() -> None:
     sensitivity = fist_config["sensitivity"]
     snap_enabled = snap_config.get("enabled", True)
     snap_edge_margin = max(1, snap_config.get("edge_margin", 55))
+    smoothing = min(1.0, max(0.05, float(fist_config.get("smoothing", 0.25))))
 
     camera = cv2.VideoCapture(camera_config["index"])
     camera.set(cv2.CAP_PROP_FRAME_WIDTH, camera_config["width"])
@@ -111,6 +112,8 @@ def main() -> None:
     start_window_position = None
     target_title = ""
     snap_candidate = None
+    smoothed_x = None
+    smoothed_y = None
 
     try:
         with mp_hands.Hands(
@@ -181,6 +184,8 @@ def main() -> None:
                             # Its dimensions remain quarter-screen for the whole drag.
                             start_window_position = (resized_rect.left, resized_rect.top)
                             snap_candidate = None
+                            smoothed_x = float(resized_rect.left)
+                            smoothed_y = float(resized_rect.top)
                             print(f"Перетаскивание окна (размер 1/4 экрана): {target_title}")
                         else:
                             print("Не удалось подготовить окно к перетаскиванию.")
@@ -192,8 +197,19 @@ def main() -> None:
                 if drag_window is not None and fist_detected and hand_position is not None:
                     dx = (hand_position[0] - start_hand_position[0]) * screen_width * sensitivity
                     dy = (hand_position[1] - start_hand_position[1]) * screen_height * sensitivity
-                    new_x = round(start_window_position[0] + dx)
-                    new_y = round(start_window_position[1] + dy)
+                    target_x = start_window_position[0] + dx
+                    target_y = start_window_position[1] + dy
+
+                    # Exponential smoothing filters small frame-to-frame hand jitter.
+                    if smoothed_x is None or smoothed_y is None:
+                        smoothed_x = float(target_x)
+                        smoothed_y = float(target_y)
+                    else:
+                        smoothed_x += smoothing * (target_x - smoothed_x)
+                        smoothed_y += smoothing * (target_y - smoothed_y)
+
+                    new_x = round(smoothed_x)
+                    new_y = round(smoothed_y)
 
                     if not move_window(drag_window, new_x, new_y):
                         drag_window = None
@@ -217,6 +233,8 @@ def main() -> None:
                     drag_window = None
                     start_hand_position = None
                     start_window_position = None
+                    smoothed_x = None
+                    smoothed_y = None
                     target_title = ""
                     snap_candidate = None
                     missing_frames = 0
