@@ -94,13 +94,24 @@ def update_mouse_controls(hand_landmarks, screen_width: int, screen_height: int,
 
     press_threshold = (0.28 / 3) * hand_scale
     release_threshold = (0.40 / 3) * hand_scale
+    keyboard_press_threshold = 0.22 * hand_scale
+    keyboard_release_threshold = 0.30 * hand_scale
 
-    # While the overlay is visible, a thumb-index pinch enters one key once.
+    # A wider threshold makes typing possible without pressing the fingertips hard.
     if keyboard is not None and keyboard.visible:
-        if not mouse_state.get("key_pinch", False) and index_distance <= press_threshold:
-            keyboard.activate_at(cursor_x, cursor_y)
+        if (
+            not mouse_state.get("key_pinch", False)
+            and index_distance <= keyboard_press_threshold
+        ):
+            if not keyboard.activate_at(cursor_x, cursor_y):
+                key_index = keyboard._key_index_at(cursor_x, cursor_y)
+                if key_index is None:
+                    print("Касание зарегистрировано, но курсор находится вне клавиш.")
             mouse_state["key_pinch"] = True
-        elif mouse_state.get("key_pinch", False) and index_distance >= release_threshold:
+        elif (
+            mouse_state.get("key_pinch", False)
+            and index_distance >= keyboard_release_threshold
+        ):
             mouse_state["key_pinch"] = False
 
         # Do not leave a physical left mouse button held when switching modes.
@@ -191,9 +202,10 @@ class INPUT(ctypes.Structure):
     ]
 
 
-def send_keyboard_input(key: str = "", virtual_key: int | None = None) -> bool:
-    """Send one Unicode character or a virtual key to the focused application."""
-    user32 = ctypes.windll.user32
+def send_keyboard_input(key: str = "", virtual_key: int | None = None) -> tuple[bool, int, int]:
+    """Send one Unicode character or virtual key; return success, sent count and Win32 error."""
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    ctypes.set_last_error(0)
     events = (INPUT * 2)()
 
     if virtual_key is not None:
@@ -201,9 +213,12 @@ def send_keyboard_input(key: str = "", virtual_key: int | None = None) -> bool:
         up = KEYBDINPUT(virtual_key, 0, KEYEVENTF_KEYUP, 0, 0)
     else:
         if not key:
-            return False
-        down = KEYBDINPUT(0, ord(key), KEYEVENTF_UNICODE, 0, 0)
-        up = KEYBDINPUT(0, ord(key), KEYEVENTF_UNICODE | KEYEVENTF_KEYUP, 0, 0)
+            return False, 0, 0
+        codepoint = ord(key)
+        if codepoint > 0xFFFF:
+            raise ValueError("Для символов вне BMP пока не реализована суррогатная пара.")
+        down = KEYBDINPUT(0, codepoint, KEYEVENTF_UNICODE, 0, 0)
+        up = KEYBDINPUT(0, codepoint, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP, 0, 0)
 
     events[0].type = INPUT_KEYBOARD
     events[0].union.ki = down
@@ -216,18 +231,20 @@ def send_keyboard_input(key: str = "", virtual_key: int | None = None) -> bool:
         ctypes.c_int,
     ]
     user32.SendInput.restype = ctypes.c_uint
-    return user32.SendInput(2, events, ctypes.sizeof(INPUT)) == 2
+    sent = user32.SendInput(2, events, ctypes.sizeof(INPUT))
+    error_code = ctypes.get_last_error()
+    return sent == 2, int(sent), int(error_code)
 
 
 class VirtualKeyboard:
     """Transparent, click-through keyboard controlled by hand landmarks."""
 
     WINDOW_COLOR = "#182536"
-    WINDOW_WIDTH = 760
-    WINDOW_HEIGHT = 258
-    KEY_HEIGHT = 42
-    KEY_WIDTH = 52
-    KEY_GAP = 7
+    WINDOW_WIDTH = 1080
+    WINDOW_HEIGHT = 365
+    KEY_HEIGHT = 58
+    KEY_WIDTH = 70
+    KEY_GAP = 9
 
     def __init__(self, screen_width: int, screen_height: int):
         if tk is None:
@@ -235,8 +252,12 @@ class VirtualKeyboard:
 
         self.screen_width = screen_width
         self.screen_height = screen_height
-        self.width = min(self.WINDOW_WIDTH, max(620, screen_width - 30))
+        self.width = min(self.WINDOW_WIDTH, max(700, screen_width - 24))
         self.height = self.WINDOW_HEIGHT
+        self.key_width = min(
+            self.KEY_WIDTH,
+            max(48, (self.width - 40 - 9 * self.KEY_GAP) // 10),
+        )
         self.x = (screen_width - self.width) // 2
         self.y = screen_height - self.height - 28
         self.visible = False
@@ -251,7 +272,7 @@ class VirtualKeyboard:
         self.root.overrideredirect(True)
         self.root.configure(bg=self.WINDOW_COLOR)
         self.root.attributes("-topmost", True)
-        self.root.attributes("-alpha", 0.94)
+        self.root.attributes("-alpha", 0.82)
 
         self.canvas = tk.Canvas(
             self.root,
@@ -266,6 +287,7 @@ class VirtualKeyboard:
             f"{self.width}x{self.height}+{self.x}+{self.y}"
         )
         self.root.update_idletasks()
+        self._set_native_window_styles()
         self._draw()
 
     def _set_native_window_styles(self) -> None:
@@ -277,7 +299,6 @@ class VirtualKeyboard:
         WS_EX_TOOLWINDOW = 0x00000080
         WS_EX_NOACTIVATE = 0x08000000
         SWP_NOACTIVATE = 0x0010
-        SWP_SHOWWINDOW = 0x0040
         HWND_TOPMOST = ctypes.c_void_p(-1)
 
         get_style = getattr(user32, "GetWindowLongPtrW", user32.GetWindowLongW)
@@ -308,7 +329,7 @@ class VirtualKeyboard:
             self.y,
             self.width,
             self.height,
-            SWP_NOACTIVATE | SWP_SHOWWINDOW,
+            SWP_NOACTIVATE,
         )
 
     def _add_key(self, label: str, action: str, x: int, y: int, width: int):
@@ -328,7 +349,7 @@ class VirtualKeyboard:
 
     def _build_keys(self) -> None:
         self.keys = []
-        kw = self.KEY_WIDTH
+        kw = self.key_width
         gap = self.KEY_GAP
         kh = self.KEY_HEIGHT
 
@@ -337,7 +358,7 @@ class VirtualKeyboard:
             ("asdfghjkl;", "фывапролдж"),
             ("zxcvbnm", "ячсмить"),
         )
-        row_y = (43, 94, 145)
+        row_y = (57, 129, 201)
 
         top_width = 10 * kw + 9 * gap
         x = self._center_start(top_width)
@@ -353,26 +374,28 @@ class VirtualKeyboard:
             label = char.upper() if self.shift else char
             x = self._add_key(label, ("char", char), x, row_y[1], kw)
 
-        third_width = 68 + 7 * kw + 88 + 8 * gap
+        shift_width = max(76, kw + 10)
+        backspace_width = max(96, kw + 26)
+        third_width = shift_width + 7 * kw + backspace_width + 8 * gap
         x = self._center_start(third_width)
-        x = self._add_key("SHIFT", ("shift",), x, row_y[2], 68)
+        x = self._add_key("SHIFT", ("shift",), x, row_y[2], shift_width)
         chars = rows[2][0] if self.language == "EN" else rows[2][1]
         for char in chars:
             label = char.upper() if self.shift else char
             x = self._add_key(label, ("char", char), x, row_y[2], kw)
-        self._add_key("⌫", ("backspace",), x, row_y[2], 88)
+        self._add_key("⌫", ("backspace",), x, row_y[2], backspace_width)
 
         bottom = [
-            ("EN" if self.language == "EN" else "RU", ("language",), 60),
-            (",", ("char", ","), 42),
-            (".", ("char", "."), 42),
-            ("SPACE", ("char", " "), 220),
-            ("ENTER", ("enter",), 68),
+            ("EN" if self.language == "EN" else "RU", ("language",), 76),
+            (",", ("char", ","), 56),
+            (".", ("char", "."), 56),
+            ("SPACE", ("char", " "), 300),
+            ("ENTER", ("enter",), 90),
         ]
         bottom_width = sum(item[2] for item in bottom) + gap * (len(bottom) - 1)
         x = self._center_start(bottom_width)
         for label, action, width in bottom:
-            x = self._add_key(label, action, x, 196, width)
+            x = self._add_key(label, action, x, 274, width)
 
     def _draw(self) -> None:
         self.canvas.delete("all")
@@ -447,15 +470,27 @@ class VirtualKeyboard:
 
         if kind == "char":
             character = action[1].upper() if self.shift else action[1]
-            success = send_keyboard_input(key=character)
+            result = send_keyboard_input(key=character)
             if self.shift:
                 self.shift = False
                 self._draw()
-            return success
-        if kind == "backspace":
-            return send_keyboard_input(virtual_key=VK_BACK)
-        if kind == "enter":
-            return send_keyboard_input(virtual_key=VK_RETURN)
+        elif kind == "backspace":
+            result = send_keyboard_input(virtual_key=VK_BACK)
+        elif kind == "enter":
+            result = send_keyboard_input(virtual_key=VK_RETURN)
+        else:
+            result = (True, 2, 0)
+
+        success, sent, error_code = result
+        if success:
+            print(f"Клавиша отправлена: {self.keys[index]['label']!r}")
+        else:
+            foreground = ctypes.windll.user32.GetForegroundWindow()
+            print(
+                "SendInput не отправил клавишу: "
+                f"sent={sent}/2, error={error_code}, foreground HWND={foreground}."
+            )
+        return success
         if kind == "shift":
             self.shift = not self.shift
             self._draw()
@@ -475,10 +510,11 @@ class VirtualKeyboard:
             return
 
         self._draw()
+        # The window has WS_EX_NOACTIVATE before it is first shown.
         self.root.deiconify()
         self.root.update_idletasks()
         self._set_native_window_styles()
-        user32 = ctypes.windll.user32
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
         user32.ShowWindow.argtypes = [ctypes.c_void_p, ctypes.c_int]
         user32.ShowWindow.restype = ctypes.c_int
         shown = user32.ShowWindow(
@@ -486,7 +522,12 @@ class VirtualKeyboard:
         )  # SW_SHOWNOACTIVATE
         self.root.update_idletasks()
         self.visible = True
-        print(f"Виртуальная клавиатура показана (HWND={self.root.winfo_id()}, ShowWindow={shown}).")
+        foreground = user32.GetForegroundWindow()
+        print(
+            f"Виртуальная клавиатура показана "
+            f"(HWND={self.root.winfo_id()}, ShowWindow={shown}, "
+            f"foreground HWND={foreground})."
+        )
 
     def update(self) -> None:
         try:
