@@ -237,7 +237,7 @@ def send_keyboard_input(key: str = "", virtual_key: int | None = None) -> tuple[
 
 
 class VirtualKeyboard:
-    """Transparent, click-through keyboard controlled by hand landmarks."""
+    """Translucent, non-activating keyboard controlled by hand landmarks."""
 
     WINDOW_COLOR = "#182536"
     WINDOW_WIDTH = 1080
@@ -514,23 +514,35 @@ class VirtualKeyboard:
             return
 
         self._draw()
-        # The window has WS_EX_NOACTIVATE before it is first shown.
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        user32.GetForegroundWindow.restype = ctypes.c_void_p
+        foreground_before = user32.GetForegroundWindow()
+
+        # WS_EX_NOACTIVATE was set while the window was still hidden.
         self.root.deiconify()
         self.root.update_idletasks()
         self._set_native_window_styles()
-        user32 = ctypes.WinDLL("user32", use_last_error=True)
         user32.ShowWindow.argtypes = [ctypes.c_void_p, ctypes.c_int]
         user32.ShowWindow.restype = ctypes.c_int
         shown = user32.ShowWindow(
             ctypes.c_void_p(self.root.winfo_id()), 4
         )  # SW_SHOWNOACTIVATE
         self.root.update_idletasks()
+
+        # If Tk nevertheless stole focus while mapping the overlay, restore
+        # the window that was active just before the keyboard appeared.
+        foreground_after = user32.GetForegroundWindow()
+        if foreground_before and foreground_after != foreground_before:
+            user32.SetForegroundWindow.argtypes = [ctypes.c_void_p]
+            user32.SetForegroundWindow.restype = ctypes.c_int
+            user32.SetForegroundWindow(foreground_before)
+            foreground_after = user32.GetForegroundWindow()
+
         self.visible = True
-        foreground = user32.GetForegroundWindow()
         print(
             f"Виртуальная клавиатура показана "
             f"(HWND={self.root.winfo_id()}, ShowWindow={shown}, "
-            f"foreground HWND={foreground})."
+            f"foreground HWND={foreground_after})."
         )
 
     def update(self) -> None:
