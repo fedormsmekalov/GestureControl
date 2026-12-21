@@ -53,7 +53,7 @@ MOUSEEVENTF_RIGHTUP = 0x0010
 
 def update_mouse_controls(hand_landmarks, screen_width: int, screen_height: int,
                           mouse_state: dict, cursor_state: dict,
-                          keyboard: VirtualKeyboard | None = None) -> None:
+                          keyboard: "VirtualKeyboard | None" = None) -> None:
     """Move the cursor and process pinches as mouse or virtual-keyboard input."""
     points = hand_landmarks.landmark
     thumb = points[4]
