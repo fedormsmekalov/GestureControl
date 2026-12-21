@@ -47,7 +47,7 @@ MOUSEEVENTF_RIGHTUP = 0x0010
 
 
 def update_mouse_controls(hand_landmarks, screen_width: int, screen_height: int,
-                          mouse_state: dict) -> None:
+                          mouse_state: dict, cursor_state: dict) -> None:
     """Move the cursor with the thumb and hold mouse buttons while pinching."""
     points = hand_landmarks.landmark
 
@@ -63,10 +63,25 @@ def update_mouse_controls(hand_landmarks, screen_width: int, screen_height: int,
     if hand_scale <= 1e-6:
         return
 
-    # The camera frame is mirrored before MediaPipe processing, so normalized
-    # landmark coordinates map directly to the user's screen coordinates.
-    cursor_x = max(0, min(screen_width - 1, round(thumb.x * screen_width)))
-    cursor_y = max(0, min(screen_height - 1, round(thumb.y * screen_height)))
+    # Increase cursor travel: a smaller hand movement produces a larger
+    # cursor movement. Keep the center of the camera view at screen center.
+    cursor_gain = 2.0
+    target_x = (0.5 + (thumb.x - 0.5) * cursor_gain) * screen_width
+    target_y = (0.5 + (thumb.y - 0.5) * cursor_gain) * screen_height
+    target_x = max(0, min(screen_width - 1, target_x))
+    target_y = max(0, min(screen_height - 1, target_y))
+
+    # Low-pass filtering smooths small frame-to-frame landmark fluctuations.
+    cursor_smoothing = 0.25
+    if cursor_state.get("x") is None or cursor_state.get("y") is None:
+        cursor_state["x"] = target_x
+        cursor_state["y"] = target_y
+    else:
+        cursor_state["x"] += cursor_smoothing * (target_x - cursor_state["x"])
+        cursor_state["y"] += cursor_smoothing * (target_y - cursor_state["y"])
+
+    cursor_x = round(cursor_state["x"])
+    cursor_y = round(cursor_state["y"])
     ctypes.windll.user32.SetCursorPos(cursor_x, cursor_y)
 
     index_distance = ((thumb.x - index_tip.x) ** 2 +
@@ -82,8 +97,8 @@ def update_mouse_controls(hand_landmarks, screen_width: int, screen_height: int,
     )
     for name, distance, down_flag, up_flag in controls:
         is_pressed = mouse_state[name]
-        should_press = distance <= 0.28 * hand_scale
-        should_release = distance >= 0.40 * hand_scale
+        should_press = distance <= (0.28 / 3) * hand_scale
+        should_release = distance >= (0.40 / 3) * hand_scale
 
         if not is_pressed and should_press:
             ctypes.windll.user32.mouse_event(down_flag, 0, 0, 0, 0)
@@ -285,6 +300,7 @@ def main() -> None:
     smoothed_x = None
     smoothed_y = None
     mouse_state = {"left": False, "right": False}
+    cursor_state = {"x": None, "y": None}
 
     try:
         with mp_hands.Hands(
@@ -315,6 +331,7 @@ def main() -> None:
                         screen_width,
                         screen_height,
                         mouse_state,
+                        cursor_state,
                     )
                     hand_landmarks = results.multi_hand_landmarks[0]
                     fist_detected = gesture.detect(hand_landmarks)
