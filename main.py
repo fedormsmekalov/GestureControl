@@ -190,7 +190,7 @@ def main() -> None:
                 # A detected finger snap opens the built-in Windows On-Screen Keyboard.
                 # Do not launch it in the middle of an active window drag.
                 if snap_detected and drag_window is None:
-                    launched, message = launch_windows_keyboard()
+                    toggled, message = toggle_windows_keyboard()
                     print(message)
 
                 if fist_detected:
