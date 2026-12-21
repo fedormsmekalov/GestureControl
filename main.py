@@ -394,7 +394,7 @@ class VirtualKeyboard:
         title = "GESTURECONTROL  ·  TOUCH TO TYPE"
         self.canvas.create_text(
             18, 22, text=title, anchor="w",
-            fill="#cbd5e1", font=("Segoe UI", 9, "bold"),
+            fill="#cbd5e1", font=("Segoe UI", 12, "bold"),
         )
         self._build_keys()
 
@@ -410,7 +410,7 @@ class VirtualKeyboard:
                 (key["x1"] + key["x2"]) // 2,
                 (key["y1"] + key["y2"]) // 2,
                 text=key["label"], fill="#f3f6fa",
-                font=("Segoe UI", 11, "bold"),
+                font=("Segoe UI", 18, "bold"),
             )
             self.key_items[index] = (rect, text)
 
