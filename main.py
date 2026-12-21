@@ -160,7 +160,7 @@ def main() -> None:
                 # Do not launch it in the middle of an active window drag.
                 if snap_detected and drag_window is None:
                     try:
-                        subprocess.Popen(["osk.exe"])
+                        subprocess.Popen(["explorer.exe", "osk.exe"])
                         print("Экранная клавиатура Windows вызвана.")
                     except OSError as error:
                         print(f"Не удалось запустить экранную клавиатуру: {error}")
