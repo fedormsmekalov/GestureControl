@@ -345,7 +345,7 @@ class VirtualKeyboard:
 
         rows = (
             ("qwertyuiop", "йцукенгшщз"),
-            ("asdfghjkl", "фывапролдж"),
+            ("asdfghjkl;", "фывапролдж"),
             ("zxcvbnm", "ячсмить"),
         )
         row_y = (43, 94, 145)
@@ -358,7 +358,7 @@ class VirtualKeyboard:
             x = self._add_key(label, ("char", char), x, row_y[0], kw)
 
         chars = rows[1][0] if self.language == "EN" else rows[1][1]
-        row_width = 9 * kw + 8 * gap
+        row_width = 10 * kw + 9 * gap
         x = self._center_start(row_width)
         for char in chars:
             label = char.upper() if self.shift else char
