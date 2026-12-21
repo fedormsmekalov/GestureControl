@@ -1,5 +1,6 @@
 import ctypes
 import json
+import subprocess
 import sys
 from pathlib import Path
 
@@ -17,6 +18,7 @@ from actions.window_control import (
     snap_window,
 )
 from gestures.fist import FistGesture
+from gestures.snap import FingerSnapGesture
 
 
 ROOT_DIR = Path(__file__).resolve().parent
@@ -86,6 +88,7 @@ def main() -> None:
         return
 
     gesture = FistGesture(curl_ratio=fist_config["curl_ratio"])
+    snap_gesture = FingerSnapGesture()
     stable_frames_required = max(1, detection_config["stable_frames"])
     missing_frames_to_reset = max(1, detection_config["missing_frames_to_reset"])
     sensitivity = fist_config["sensitivity"]
@@ -136,12 +139,14 @@ def main() -> None:
                 results = hands.process(rgb_frame)
 
                 fist_detected = False
+                snap_detected = False
                 hand_position = None
                 hand_present = bool(results.multi_hand_landmarks)
 
                 if results.multi_hand_landmarks:
                     hand_landmarks = results.multi_hand_landmarks[0]
                     fist_detected = gesture.detect(hand_landmarks)
+                    snap_detected = snap_gesture.detect(hand_landmarks)
                     hand_position = gesture.get_position(hand_landmarks)
 
                     if display_config["show_landmarks"]:
@@ -150,6 +155,15 @@ def main() -> None:
                             hand_landmarks,
                             mp_hands.HAND_CONNECTIONS,
                         )
+
+                # A detected finger snap opens the built-in Windows On-Screen Keyboard.
+                # Do not launch it in the middle of an active window drag.
+                if snap_detected and drag_window is None:
+                    try:
+                        subprocess.Popen(["osk.exe"])
+                        print("Экранная клавиатура Windows вызвана.")
+                    except OSError as error:
+                        print(f"Не удалось запустить экранную клавиатуру: {error}")
 
                 if fist_detected:
                     fist_frames += 1
