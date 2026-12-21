@@ -38,6 +38,72 @@ def load_config() -> dict:
         return json.load(file)
 
 
+
+# Windows mouse_event flags.
+MOUSEEVENTF_LEFTDOWN = 0x0002
+MOUSEEVENTF_LEFTUP = 0x0004
+MOUSEEVENTF_RIGHTDOWN = 0x0008
+MOUSEEVENTF_RIGHTUP = 0x0010
+
+
+def update_mouse_controls(hand_landmarks, screen_width: int, screen_height: int,
+                          mouse_state: dict) -> None:
+    """Move the cursor with the thumb and hold mouse buttons while pinching."""
+    points = hand_landmarks.landmark
+
+    # Thumb tip (4), index tip (8), pinky tip (20), wrist (0), middle MCP (9).
+    thumb = points[4]
+    index_tip = points[8]
+    pinky_tip = points[20]
+    wrist = points[0]
+    middle_mcp = points[9]
+
+    hand_scale = ((wrist.x - middle_mcp.x) ** 2 +
+                  (wrist.y - middle_mcp.y) ** 2) ** 0.5
+    if hand_scale <= 1e-6:
+        return
+
+    # The camera frame is mirrored before MediaPipe processing, so normalized
+    # landmark coordinates map directly to the user's screen coordinates.
+    cursor_x = max(0, min(screen_width - 1, round(thumb.x * screen_width)))
+    cursor_y = max(0, min(screen_height - 1, round(thumb.y * screen_height)))
+    ctypes.windll.user32.SetCursorPos(cursor_x, cursor_y)
+
+    index_distance = ((thumb.x - index_tip.x) ** 2 +
+                      (thumb.y - index_tip.y) ** 2) ** 0.5
+    pinky_distance = ((thumb.x - pinky_tip.x) ** 2 +
+                      (thumb.y - pinky_tip.y) ** 2) ** 0.5
+
+    # Separate press/release thresholds provide hysteresis and reduce flicker.
+    # A button stays held until the fingers clearly separate again.
+    controls = (
+        ("left", index_distance, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP),
+        ("right", pinky_distance, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP),
+    )
+    for name, distance, down_flag, up_flag in controls:
+        is_pressed = mouse_state[name]
+        should_press = distance <= 0.28 * hand_scale
+        should_release = distance >= 0.40 * hand_scale
+
+        if not is_pressed and should_press:
+            ctypes.windll.user32.mouse_event(down_flag, 0, 0, 0, 0)
+            mouse_state[name] = True
+        elif is_pressed and should_release:
+            ctypes.windll.user32.mouse_event(up_flag, 0, 0, 0, 0)
+            mouse_state[name] = False
+
+
+def release_mouse_buttons(mouse_state: dict) -> None:
+    """Release any mouse buttons still held, e.g. when the hand disappears."""
+    user32 = ctypes.windll.user32
+    if mouse_state.get("left"):
+        user32.mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, 0)
+        mouse_state["left"] = False
+    if mouse_state.get("right"):
+        user32.mouse_event(MOUSEEVENTF_RIGHTUP, 0, 0, 0, 0)
+        mouse_state["right"] = False
+
+
 def _get_process_ids(image_name: str) -> list[int]:
     """Return PIDs of running processes with the given executable name."""
     from ctypes import wintypes
@@ -218,6 +284,7 @@ def main() -> None:
     snap_candidate = None
     smoothed_x = None
     smoothed_y = None
+    mouse_state = {"left": False, "right": False}
 
     try:
         with mp_hands.Hands(
@@ -243,6 +310,12 @@ def main() -> None:
                 hand_present = bool(results.multi_hand_landmarks)
 
                 if results.multi_hand_landmarks:
+                    update_mouse_controls(
+                        results.multi_hand_landmarks[0],
+                        screen_width,
+                        screen_height,
+                        mouse_state,
+                    )
                     hand_landmarks = results.multi_hand_landmarks[0]
                     fist_detected = gesture.detect(hand_landmarks)
                     snap_detected = snap_gesture.detect(hand_landmarks)
@@ -399,6 +472,7 @@ def main() -> None:
                 if cv2.waitKey(1) & 0xFF == ord("q"):
                     break
     finally:
+        release_mouse_buttons(mouse_state)
         camera.release()
         cv2.destroyAllWindows()
 
