@@ -478,28 +478,32 @@ class VirtualKeyboard:
             result = send_keyboard_input(virtual_key=VK_BACK)
         elif kind == "enter":
             result = send_keyboard_input(virtual_key=VK_RETURN)
+        elif kind == "shift":
+            self.shift = not self.shift
+            self._draw()
+            print(f"Shift {'включён' if self.shift else 'выключен'}.")
+            return True
+        elif kind == "language":
+            self.language = "RU" if self.language == "EN" else "EN"
+            self._draw()
+            print(f"Раскладка: {self.language}.")
+            return True
         else:
-            result = (True, 2, 0)
+            return False
 
         success, sent, error_code = result
         if success:
             print(f"Клавиша отправлена: {self.keys[index]['label']!r}")
         else:
-            foreground = ctypes.windll.user32.GetForegroundWindow()
+            user32 = ctypes.WinDLL("user32", use_last_error=True)
+            user32.GetForegroundWindow.restype = ctypes.c_void_p
+            foreground = user32.GetForegroundWindow()
             print(
                 "SendInput не отправил клавишу: "
-                f"sent={sent}/2, error={error_code}, foreground HWND={foreground}."
+                f"sent={sent}/2, error={error_code}, foreground HWND={foreground}. "
+                "Проверь, что нужное приложение активно и запущено с теми же правами."
             )
         return success
-        if kind == "shift":
-            self.shift = not self.shift
-            self._draw()
-            return True
-        if kind == "language":
-            self.language = "RU" if self.language == "EN" else "EN"
-            self._draw()
-            return True
-        return False
 
     def toggle(self) -> None:
         if self.visible:
