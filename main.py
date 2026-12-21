@@ -38,8 +38,22 @@ def load_config() -> dict:
         return json.load(file)
 
 
-def launch_windows_keyboard() -> tuple[bool, str]:
-    """Launch the classic Windows On-Screen Keyboard, with touch keyboard fallback."""
+def toggle_windows_keyboard() -> tuple[bool, str]:
+    """Toggle the classic On-Screen Keyboard, with touch keyboard fallback."""
+    user32 = ctypes.windll.user32
+
+    # Close an already open keyboard before trying to launch another one.
+    # These are the standard top-level window classes used by OSK and TabTip.
+    for window_class, keyboard_name in (
+        ("OSKMainClass", "Экранная клавиатура Windows"),
+        ("IPTip_Main_Window", "Сенсорная клавиатура Windows"),
+    ):
+        hwnd = user32.FindWindowW(window_class, None)
+        if hwnd:
+            if user32.PostMessageW(hwnd, 0x0010, 0, 0):  # WM_CLOSE
+                return True, f"{keyboard_name} закрывается."
+            return False, f"Не удалось закрыть: {keyboard_name.lower()}."
+
     shell32 = ctypes.windll.shell32
     osk_path = Path("C:/Windows/System32/osk.exe")
     result = shell32.ShellExecuteW(None, "open", str(osk_path), None, None, 1)
