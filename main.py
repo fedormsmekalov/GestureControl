@@ -6,6 +6,11 @@ from pathlib import Path
 import cv2
 import mediapipe as mp
 
+try:
+    import tkinter as tk
+except ImportError:
+    tk = None
+
 from actions.window_control import (
     get_foreground_window,
     get_snap_rect,
@@ -47,11 +52,10 @@ MOUSEEVENTF_RIGHTUP = 0x0010
 
 
 def update_mouse_controls(hand_landmarks, screen_width: int, screen_height: int,
-                          mouse_state: dict, cursor_state: dict) -> None:
-    """Move the cursor with the thumb and hold mouse buttons while pinching."""
+                          mouse_state: dict, cursor_state: dict,
+                          keyboard: VirtualKeyboard | None = None) -> None:
+    """Move the cursor and process pinches as mouse or virtual-keyboard input."""
     points = hand_landmarks.landmark
-
-    # Thumb tip (4), index tip (8), pinky tip (20), wrist (0), middle MCP (9).
     thumb = points[4]
     index_tip = points[8]
     pinky_tip = points[20]
@@ -63,8 +67,7 @@ def update_mouse_controls(hand_landmarks, screen_width: int, screen_height: int,
     if hand_scale <= 1e-6:
         return
 
-    # Increase cursor travel: a smaller hand movement produces a larger
-    # cursor movement. Keep the center of the camera view at screen center.
+    # A smaller movement of the thumb produces a larger cursor movement.
     cursor_gain = 2.0
     target_x = (0.5 + (thumb.x - 0.5) * cursor_gain) * screen_width
     target_y = (0.5 + (thumb.y - 0.5) * cursor_gain) * screen_height
@@ -89,23 +92,40 @@ def update_mouse_controls(hand_landmarks, screen_width: int, screen_height: int,
     pinky_distance = ((thumb.x - pinky_tip.x) ** 2 +
                       (thumb.y - pinky_tip.y) ** 2) ** 0.5
 
-    # Separate press/release thresholds provide hysteresis and reduce flicker.
-    # A button stays held until the fingers clearly separate again.
-    controls = (
-        ("left", index_distance, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP),
-        ("right", pinky_distance, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP),
-    )
-    for name, distance, down_flag, up_flag in controls:
-        is_pressed = mouse_state[name]
-        should_press = distance <= (0.28 / 3) * hand_scale
-        should_release = distance >= (0.40 / 3) * hand_scale
+    press_threshold = (0.28 / 3) * hand_scale
+    release_threshold = (0.40 / 3) * hand_scale
 
-        if not is_pressed and should_press:
-            ctypes.windll.user32.mouse_event(down_flag, 0, 0, 0, 0)
-            mouse_state[name] = True
-        elif is_pressed and should_release:
-            ctypes.windll.user32.mouse_event(up_flag, 0, 0, 0, 0)
-            mouse_state[name] = False
+    # While the overlay is visible, a thumb-index pinch enters one key once.
+    if keyboard is not None and keyboard.visible:
+        if not mouse_state.get("key_pinch", False) and index_distance <= press_threshold:
+            keyboard.activate_at(cursor_x, cursor_y)
+            mouse_state["key_pinch"] = True
+        elif mouse_state.get("key_pinch", False) and index_distance >= release_threshold:
+            mouse_state["key_pinch"] = False
+
+        # Do not leave a physical left mouse button held when switching modes.
+        if mouse_state.get("left", False):
+            ctypes.windll.user32.mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, 0)
+            mouse_state["left"] = False
+        keyboard.update_pointer(cursor_x, cursor_y)
+    else:
+        mouse_state["key_pinch"] = False
+        is_left_pressed = mouse_state["left"]
+        if not is_left_pressed and index_distance <= press_threshold:
+            ctypes.windll.user32.mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0)
+            mouse_state["left"] = True
+        elif is_left_pressed and index_distance >= release_threshold:
+            ctypes.windll.user32.mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, 0)
+            mouse_state["left"] = False
+
+    # Thumb-pinky pinch continues to control the right mouse button.
+    is_right_pressed = mouse_state["right"]
+    if not is_right_pressed and pinky_distance <= press_threshold:
+        ctypes.windll.user32.mouse_event(MOUSEEVENTF_RIGHTDOWN, 0, 0, 0, 0)
+        mouse_state["right"] = True
+    elif is_right_pressed and pinky_distance >= release_threshold:
+        ctypes.windll.user32.mouse_event(MOUSEEVENTF_RIGHTUP, 0, 0, 0, 0)
+        mouse_state["right"] = False
 
 
 def release_mouse_buttons(mouse_state: dict) -> None:
@@ -119,105 +139,363 @@ def release_mouse_buttons(mouse_state: dict) -> None:
         mouse_state["right"] = False
 
 
-def _get_process_ids(image_name: str) -> list[int]:
-    """Return PIDs of running processes with the given executable name."""
-    from ctypes import wintypes
+# Windows SendInput keyboard event definitions.
+KEYEVENTF_KEYUP = 0x0002
+KEYEVENTF_UNICODE = 0x0004
+INPUT_KEYBOARD = 1
+VK_BACK = 0x08
+VK_RETURN = 0x0D
 
-    TH32CS_SNAPPROCESS = 0x00000002
-    INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
 
-    class PROCESSENTRY32W(ctypes.Structure):
-        _fields_ = [
-            ("dwSize", wintypes.DWORD),
-            ("cntUsage", wintypes.DWORD),
-            ("th32ProcessID", wintypes.DWORD),
-            ("th32DefaultHeapID", ctypes.c_size_t),
-            ("th32ModuleID", wintypes.DWORD),
-            ("cntThreads", wintypes.DWORD),
-            ("th32ParentProcessID", wintypes.DWORD),
-            ("pcPriClassBase", ctypes.c_long),
-            ("dwFlags", wintypes.DWORD),
-            ("szExeFile", wintypes.WCHAR * 260),
+class KEYBDINPUT(ctypes.Structure):
+    _fields_ = [
+        ("wVk", ctypes.c_ushort),
+        ("wScan", ctypes.c_ushort),
+        ("dwFlags", ctypes.c_ulong),
+        ("time", ctypes.c_ulong),
+        ("dwExtraInfo", ctypes.c_size_t),
+    ]
+
+
+class MOUSEINPUT(ctypes.Structure):
+    _fields_ = [
+        ("dx", ctypes.c_long),
+        ("dy", ctypes.c_long),
+        ("mouseData", ctypes.c_ulong),
+        ("dwFlags", ctypes.c_ulong),
+        ("time", ctypes.c_ulong),
+        ("dwExtraInfo", ctypes.c_size_t),
+    ]
+
+
+class HARDWAREINPUT(ctypes.Structure):
+    _fields_ = [
+        ("uMsg", ctypes.c_ulong),
+        ("wParamL", ctypes.c_ushort),
+        ("wParamH", ctypes.c_ushort),
+    ]
+
+
+class INPUT_UNION(ctypes.Union):
+    _fields_ = [
+        ("ki", KEYBDINPUT),
+        ("mi", MOUSEINPUT),
+        ("hi", HARDWAREINPUT),
+    ]
+
+
+class INPUT(ctypes.Structure):
+    _fields_ = [
+        ("type", ctypes.c_ulong),
+        ("union", INPUT_UNION),
+    ]
+
+
+def send_keyboard_input(key: str = "", virtual_key: int | None = None) -> bool:
+    """Send one Unicode character or a virtual key to the focused application."""
+    user32 = ctypes.windll.user32
+    events = (INPUT * 2)()
+
+    if virtual_key is not None:
+        down = KEYBDINPUT(virtual_key, 0, 0, 0, 0)
+        up = KEYBDINPUT(virtual_key, 0, KEYEVENTF_KEYUP, 0, 0)
+    else:
+        if not key:
+            return False
+        down = KEYBDINPUT(0, ord(key), KEYEVENTF_UNICODE, 0, 0)
+        up = KEYBDINPUT(0, ord(key), KEYEVENTF_UNICODE | KEYEVENTF_KEYUP, 0, 0)
+
+    events[0].type = INPUT_KEYBOARD
+    events[0].union.ki = down
+    events[1].type = INPUT_KEYBOARD
+    events[1].union.ki = up
+
+    user32.SendInput.argtypes = [
+        ctypes.c_uint,
+        ctypes.POINTER(INPUT),
+        ctypes.c_int,
+    ]
+    user32.SendInput.restype = ctypes.c_uint
+    return user32.SendInput(2, events, ctypes.sizeof(INPUT)) == 2
+
+
+class VirtualKeyboard:
+    """Transparent, click-through keyboard controlled by hand landmarks."""
+
+    TRANSPARENT_COLOR = "#ff00ff"
+    WINDOW_WIDTH = 760
+    WINDOW_HEIGHT = 258
+    KEY_HEIGHT = 42
+    KEY_WIDTH = 52
+    KEY_GAP = 7
+
+    def __init__(self, screen_width: int, screen_height: int):
+        if tk is None:
+            raise RuntimeError("В этой установке Python отсутствует tkinter.")
+
+        self.screen_width = screen_width
+        self.screen_height = screen_height
+        self.width = min(self.WINDOW_WIDTH, max(620, screen_width - 30))
+        self.height = self.WINDOW_HEIGHT
+        self.x = (screen_width - self.width) // 2
+        self.y = screen_height - self.height - 28
+        self.visible = False
+        self.language = "EN"
+        self.shift = False
+        self.hovered_key = None
+        self.keys = []
+        self.key_items = {}
+
+        self.root = tk.Tk()
+        self.root.withdraw()
+        self.root.overrideredirect(True)
+        self.root.configure(bg=self.TRANSPARENT_COLOR)
+        self.root.attributes("-topmost", True)
+        self.root.attributes("-alpha", 0.93)
+        try:
+            self.root.wm_attributes("-transparentcolor", self.TRANSPARENT_COLOR)
+        except tk.TclError:
+            pass
+
+        self.canvas = tk.Canvas(
+            self.root,
+            width=self.width,
+            height=self.height,
+            bg=self.TRANSPARENT_COLOR,
+            highlightthickness=0,
+            bd=0,
+        )
+        self.canvas.pack()
+        self.root.geometry(
+            f"{self.width}x{self.height}+{self.x}+{self.y}"
+        )
+        self.root.update_idletasks()
+        self._set_native_window_styles()
+        self._draw()
+
+    def _set_native_window_styles(self) -> None:
+        """Keep the overlay above other windows without activating or blocking them."""
+        user32 = ctypes.windll.user32
+        hwnd = self.root.winfo_id()
+
+        GWL_EXSTYLE = -20
+        WS_EX_TRANSPARENT = 0x00000020
+        WS_EX_TOOLWINDOW = 0x00000080
+        WS_EX_LAYERED = 0x00080000
+        WS_EX_NOACTIVATE = 0x08000000
+        SWP_NOACTIVATE = 0x0010
+        SWP_SHOWWINDOW = 0x0040
+        HWND_TOPMOST = ctypes.c_void_p(-1)
+
+        get_style = getattr(user32, "GetWindowLongPtrW", user32.GetWindowLongW)
+        set_style = getattr(user32, "SetWindowLongPtrW", user32.SetWindowLongW)
+        get_style.restype = ctypes.c_ssize_t
+        get_style.argtypes = [ctypes.c_void_p, ctypes.c_int]
+        set_style.restype = ctypes.c_ssize_t
+        set_style.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_ssize_t]
+
+        style = get_style(hwnd, GWL_EXSTYLE)
+        style |= (
+            WS_EX_TRANSPARENT
+            | WS_EX_TOOLWINDOW
+            | WS_EX_LAYERED
+            | WS_EX_NOACTIVATE
+        )
+        set_style(hwnd, GWL_EXSTYLE, style)
+
+        user32.SetWindowPos(
+            hwnd,
+            HWND_TOPMOST,
+            self.x,
+            self.y,
+            self.width,
+            self.height,
+            SWP_NOACTIVATE | SWP_SHOWWINDOW,
+        )
+
+    def _add_key(self, label: str, action: str, x: int, y: int, width: int):
+        key = {
+            "label": label,
+            "action": action,
+            "x1": x,
+            "y1": y,
+            "x2": x + width,
+            "y2": y + self.KEY_HEIGHT,
+        }
+        self.keys.append(key)
+        return x + width + self.KEY_GAP
+
+    def _center_start(self, total_width: int) -> int:
+        return (self.width - total_width) // 2
+
+    def _build_keys(self) -> None:
+        self.keys = []
+        kw = self.KEY_WIDTH
+        gap = self.KEY_GAP
+        kh = self.KEY_HEIGHT
+
+        rows = (
+            ("qwertyuiop", "йцукенгшщз"),
+            ("asdfghjkl", "фывапролдж"),
+            ("zxcvbnm", "ячсмить"),
+        )
+        row_y = (43, 94, 145)
+
+        top_width = 10 * kw + 9 * gap
+        x = self._center_start(top_width)
+        chars = rows[0][0] if self.language == "EN" else rows[0][1]
+        for char in chars:
+            label = char.upper() if self.shift else char
+            x = self._add_key(label, ("char", char), x, row_y[0], kw)
+
+        chars = rows[1][0] if self.language == "EN" else rows[1][1]
+        row_width = 9 * kw + 8 * gap
+        x = self._center_start(row_width)
+        for char in chars:
+            label = char.upper() if self.shift else char
+            x = self._add_key(label, ("char", char), x, row_y[1], kw)
+
+        third_width = 68 + gap + 7 * kw + 6 * gap + 88
+        x = self._center_start(third_width)
+        x = self._add_key("SHIFT", ("shift",), x, row_y[2], 68)
+        chars = rows[2][0] if self.language == "EN" else rows[2][1]
+        for char in chars:
+            label = char.upper() if self.shift else char
+            x = self._add_key(label, ("char", char), x, row_y[2], kw)
+        self._add_key("⌫", ("backspace",), x, row_y[2], 88)
+
+        bottom = [
+            ("EN" if self.language == "EN" else "RU", ("language",), 60),
+            (",", ("char", ","), 42),
+            (".", ("char", "."), 42),
+            ("SPACE", ("char", " "), 220),
+            ("ENTER", ("enter",), 68),
         ]
+        bottom_width = sum(item[2] for item in bottom) + gap * (len(bottom) - 1)
+        x = self._center_start(bottom_width)
+        for label, action, width in bottom:
+            x = self._add_key(label, action, x, 196, width)
 
-    kernel32 = ctypes.windll.kernel32
-    kernel32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
-    snapshot = kernel32.CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)
-    if snapshot == INVALID_HANDLE_VALUE:
-        return []
+    def _draw(self) -> None:
+        self.canvas.delete("all")
+        self.key_items = {}
+        self.canvas.create_rectangle(
+            5, 5, self.width - 5, self.height - 5,
+            fill="#131d2b", outline="#718096", width=2,
+        )
+        title = "GESTURECONTROL  ·  TOUCH TO TYPE"
+        self.canvas.create_text(
+            18, 22, text=title, anchor="w",
+            fill="#cbd5e1", font=("Segoe UI", 9, "bold"),
+        )
+        self._build_keys()
 
-    entry = PROCESSENTRY32W()
-    entry.dwSize = ctypes.sizeof(PROCESSENTRY32W)
-    process_ids = []
+        for index, key in enumerate(self.keys):
+            is_hovered = index == self.hovered_key
+            fill = "#526b88" if is_hovered else "#29384a"
+            outline = "#9bb6d3" if is_hovered else "#536477"
+            rect = self.canvas.create_rectangle(
+                key["x1"], key["y1"], key["x2"], key["y2"],
+                fill=fill, outline=outline, width=1,
+            )
+            text = self.canvas.create_text(
+                (key["x1"] + key["x2"]) // 2,
+                (key["y1"] + key["y2"]) // 2,
+                text=key["label"], fill="#f3f6fa",
+                font=("Segoe UI", 11, "bold"),
+            )
+            self.key_items[index] = (rect, text)
 
-    try:
-        if kernel32.Process32FirstW(snapshot, ctypes.byref(entry)):
-            while True:
-                if entry.szExeFile.lower() == image_name.lower():
-                    process_ids.append(int(entry.th32ProcessID))
-                if not kernel32.Process32NextW(snapshot, ctypes.byref(entry)):
-                    break
-    finally:
-        kernel32.CloseHandle(snapshot)
+    def _key_index_at(self, screen_x: int, screen_y: int):
+        if not self.visible:
+            return None
+        local_x = screen_x - self.x
+        local_y = screen_y - self.y
+        for index, key in enumerate(self.keys):
+            if (
+                key["x1"] <= local_x <= key["x2"]
+                and key["y1"] <= local_y <= key["y2"]
+            ):
+                return index
+        return None
 
-    return process_ids
+    def update_pointer(self, screen_x: int, screen_y: int) -> None:
+        if not self.visible:
+            return
+        next_hovered = self._key_index_at(screen_x, screen_y)
+        if next_hovered == self.hovered_key:
+            return
 
+        previous = self.hovered_key
+        self.hovered_key = next_hovered
+        for index in (previous, next_hovered):
+            if index is None or index not in self.key_items:
+                continue
+            rect, _ = self.key_items[index]
+            is_hovered = index == self.hovered_key
+            self.canvas.itemconfigure(
+                rect,
+                fill="#526b88" if is_hovered else "#29384a",
+                outline="#9bb6d3" if is_hovered else "#536477",
+            )
 
-def _terminate_process(pid: int) -> bool:
-    """Terminate a process by PID using the Windows API."""
-    from ctypes import wintypes
+    def activate_at(self, screen_x: int, screen_y: int) -> bool:
+        index = self._key_index_at(screen_x, screen_y)
+        if index is None:
+            return False
 
-    PROCESS_TERMINATE = 0x0001
-    kernel32 = ctypes.windll.kernel32
-    kernel32.OpenProcess.restype = wintypes.HANDLE
-    kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        action = self.keys[index]["action"]
+        kind = action[0]
 
-    process_handle = kernel32.OpenProcess(PROCESS_TERMINATE, False, pid)
-    if not process_handle:
+        if kind == "char":
+            character = action[1].upper() if self.shift else action[1]
+            success = send_keyboard_input(key=character)
+            if self.shift:
+                self.shift = False
+                self._draw()
+            return success
+        if kind == "backspace":
+            return send_keyboard_input(virtual_key=VK_BACK)
+        if kind == "enter":
+            return send_keyboard_input(virtual_key=VK_RETURN)
+        if kind == "shift":
+            self.shift = not self.shift
+            self._draw()
+            return True
+        if kind == "language":
+            self.language = "RU" if self.language == "EN" else "EN"
+            self._draw()
+            return True
         return False
 
-    try:
-        return bool(kernel32.TerminateProcess(process_handle, 1))
-    finally:
-        kernel32.CloseHandle(process_handle)
+    def toggle(self) -> None:
+        if self.visible:
+            self.root.withdraw()
+            self.visible = False
+            self.hovered_key = None
+            print("Виртуальная клавиатура скрыта.")
+            return
 
+        self._draw()
+        self.root.deiconify()
+        self.root.update_idletasks()
+        self._set_native_window_styles()
+        ctypes.windll.user32.ShowWindow(self.root.winfo_id(), 4)  # SW_SHOWNOACTIVATE
+        self.visible = True
+        print("Виртуальная клавиатура показана.")
 
-def toggle_windows_keyboard() -> tuple[bool, str]:
-    """Stop a running Windows keyboard process by PID, or launch OSK."""
-    for image_name, label in (
-        ("osk.exe", "Экранная клавиатура"),
-        ("TabTip.exe", "Сенсорная клавиатура Windows"),
-    ):
-        process_ids = _get_process_ids(image_name)
-        if process_ids:
-            terminated = [_terminate_process(pid) for pid in process_ids]
-            stopped_ids = [
-                str(pid) for pid, ok in zip(process_ids, terminated) if ok
-            ]
-            if stopped_ids:
-                return True, f"{label} закрыта (PID: {', '.join(stopped_ids)})."
-            return False, (
-                f"Найдены процессы {image_name} (PID: "
-                f"{', '.join(map(str, process_ids))}), "
-                "но Windows не разрешила их завершить."
-            )
+    def update(self) -> None:
+        try:
+            self.root.update()
+        except tk.TclError:
+            self.visible = False
 
-    shell32 = ctypes.windll.shell32
-    osk_path = Path("C:/Windows/System32/osk.exe")
-    result = shell32.ShellExecuteW(None, "open", str(osk_path), None, None, 1)
+    def close(self) -> None:
+        try:
+            self.root.destroy()
+        except tk.TclError:
+            pass
 
-    if result <= 32:
-        tabtip_path = Path(
-            "C:/Program Files/Common Files/microsoft shared/ink/TabTip.exe"
-        )
-        if tabtip_path.exists():
-            result = shell32.ShellExecuteW(
-                None, "open", str(tabtip_path), None, None, 1
-            )
-        if result <= 32:
-            return False, f"Windows не смогла запустить клавиатуру (ShellExecute: {result})."
-
-    return True, "Команда запуска экранной клавиатуры отправлена."
 
 def draw_snap_preview(frame, zone: str) -> None:
     """Show the selected screen area as an overlay in the camera preview."""
@@ -301,6 +579,11 @@ def main() -> None:
     smoothed_y = None
     mouse_state = {"left": False, "right": False}
     cursor_state = {"x": None, "y": None}
+    try:
+        keyboard = VirtualKeyboard(screen_width, screen_height)
+    except Exception as error:
+        keyboard = None
+        print(f"Не удалось создать виртуальную клавиатуру: {error}")
 
     try:
         with mp_hands.Hands(
@@ -332,6 +615,7 @@ def main() -> None:
                         screen_height,
                         mouse_state,
                         cursor_state,
+                        keyboard,
                     )
                     hand_landmarks = results.multi_hand_landmarks[0]
                     fist_detected = gesture.detect(hand_landmarks)
@@ -345,11 +629,9 @@ def main() -> None:
                             mp_hands.HAND_CONNECTIONS,
                         )
 
-                # A detected finger snap opens the built-in Windows On-Screen Keyboard.
-                # Do not launch it in the middle of an active window drag.
-                if snap_detected and drag_window is None:
-                    toggled, message = toggle_windows_keyboard()
-                    print(message)
+                # A detected finger snap toggles the custom transparent keyboard.
+                if snap_detected and drag_window is None and keyboard is not None:
+                    keyboard.toggle()
 
                 if fist_detected:
                     fist_frames += 1
@@ -486,10 +768,15 @@ def main() -> None:
                 )
                 cv2.imshow(display_config["window_name"], frame)
 
+                if keyboard is not None:
+                    keyboard.update()
+
                 if cv2.waitKey(1) & 0xFF == ord("q"):
                     break
     finally:
         release_mouse_buttons(mouse_state)
+        if keyboard is not None:
+            keyboard.close()
         camera.release()
         cv2.destroyAllWindows()
 
