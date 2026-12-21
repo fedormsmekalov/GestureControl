@@ -284,7 +284,6 @@ class VirtualKeyboard:
         WS_EX_LAYERED = 0x00080000
         WS_EX_NOACTIVATE = 0x08000000
         SWP_NOACTIVATE = 0x0010
-        SWP_SHOWWINDOW = 0x0040
         HWND_TOPMOST = ctypes.c_void_p(-1)
 
         get_style = getattr(user32, "GetWindowLongPtrW", user32.GetWindowLongW)
@@ -303,14 +302,24 @@ class VirtualKeyboard:
         )
         set_style(hwnd, GWL_EXSTYLE, style)
 
+        user32.SetWindowPos.argtypes = [
+            ctypes.c_void_p,
+            ctypes.c_void_p,
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.c_uint,
+        ]
+        user32.SetWindowPos.restype = ctypes.c_int
         user32.SetWindowPos(
-            hwnd,
+            ctypes.c_void_p(hwnd),
             HWND_TOPMOST,
             self.x,
             self.y,
             self.width,
             self.height,
-            SWP_NOACTIVATE | SWP_SHOWWINDOW,
+            SWP_NOACTIVATE,
         )
 
     def _add_key(self, label: str, action: str, x: int, y: int, width: int):
@@ -355,7 +364,7 @@ class VirtualKeyboard:
             label = char.upper() if self.shift else char
             x = self._add_key(label, ("char", char), x, row_y[1], kw)
 
-        third_width = 68 + gap + 7 * kw + 6 * gap + 88
+        third_width = 68 + 7 * kw + 88 + 8 * gap
         x = self._center_start(third_width)
         x = self._add_key("SHIFT", ("shift",), x, row_y[2], 68)
         chars = rows[2][0] if self.language == "EN" else rows[2][1]
@@ -480,7 +489,10 @@ class VirtualKeyboard:
         self.root.deiconify()
         self.root.update_idletasks()
         self._set_native_window_styles()
-        ctypes.windll.user32.ShowWindow(self.root.winfo_id(), 4)  # SW_SHOWNOACTIVATE
+        user32 = ctypes.windll.user32
+        user32.ShowWindow.argtypes = [ctypes.c_void_p, ctypes.c_int]
+        user32.ShowWindow.restype = ctypes.c_int
+        user32.ShowWindow(ctypes.c_void_p(self.root.winfo_id()), 4)  # SW_SHOWNOACTIVATE
         self.visible = True
         print("Виртуальная клавиатура показана.")
 
