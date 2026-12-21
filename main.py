@@ -222,7 +222,7 @@ def send_keyboard_input(key: str = "", virtual_key: int | None = None) -> bool:
 class VirtualKeyboard:
     """Transparent, click-through keyboard controlled by hand landmarks."""
 
-    TRANSPARENT_COLOR = "#ff00ff"
+    WINDOW_COLOR = "#182536"
     WINDOW_WIDTH = 760
     WINDOW_HEIGHT = 258
     KEY_HEIGHT = 42
@@ -249,19 +249,15 @@ class VirtualKeyboard:
         self.root = tk.Tk()
         self.root.withdraw()
         self.root.overrideredirect(True)
-        self.root.configure(bg=self.TRANSPARENT_COLOR)
+        self.root.configure(bg=self.WINDOW_COLOR)
         self.root.attributes("-topmost", True)
-        self.root.attributes("-alpha", 0.93)
-        try:
-            self.root.wm_attributes("-transparentcolor", self.TRANSPARENT_COLOR)
-        except tk.TclError:
-            pass
+        self.root.attributes("-alpha", 0.94)
 
         self.canvas = tk.Canvas(
             self.root,
             width=self.width,
             height=self.height,
-            bg=self.TRANSPARENT_COLOR,
+            bg=self.WINDOW_COLOR,
             highlightthickness=0,
             bd=0,
         )
@@ -270,7 +266,6 @@ class VirtualKeyboard:
             f"{self.width}x{self.height}+{self.x}+{self.y}"
         )
         self.root.update_idletasks()
-        self._set_native_window_styles()
         self._draw()
 
     def _set_native_window_styles(self) -> None:
@@ -279,11 +274,10 @@ class VirtualKeyboard:
         hwnd = self.root.winfo_id()
 
         GWL_EXSTYLE = -20
-        WS_EX_TRANSPARENT = 0x00000020
         WS_EX_TOOLWINDOW = 0x00000080
-        WS_EX_LAYERED = 0x00080000
         WS_EX_NOACTIVATE = 0x08000000
         SWP_NOACTIVATE = 0x0010
+        SWP_SHOWWINDOW = 0x0040
         HWND_TOPMOST = ctypes.c_void_p(-1)
 
         get_style = getattr(user32, "GetWindowLongPtrW", user32.GetWindowLongW)
@@ -294,12 +288,7 @@ class VirtualKeyboard:
         set_style.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_ssize_t]
 
         style = get_style(hwnd, GWL_EXSTYLE)
-        style |= (
-            WS_EX_TRANSPARENT
-            | WS_EX_TOOLWINDOW
-            | WS_EX_LAYERED
-            | WS_EX_NOACTIVATE
-        )
+        style |= WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE
         set_style(hwnd, GWL_EXSTYLE, style)
 
         user32.SetWindowPos.argtypes = [
@@ -319,7 +308,7 @@ class VirtualKeyboard:
             self.y,
             self.width,
             self.height,
-            SWP_NOACTIVATE,
+            SWP_NOACTIVATE | SWP_SHOWWINDOW,
         )
 
     def _add_key(self, label: str, action: str, x: int, y: int, width: int):
@@ -492,9 +481,12 @@ class VirtualKeyboard:
         user32 = ctypes.windll.user32
         user32.ShowWindow.argtypes = [ctypes.c_void_p, ctypes.c_int]
         user32.ShowWindow.restype = ctypes.c_int
-        user32.ShowWindow(ctypes.c_void_p(self.root.winfo_id()), 4)  # SW_SHOWNOACTIVATE
+        shown = user32.ShowWindow(
+            ctypes.c_void_p(self.root.winfo_id()), 4
+        )  # SW_SHOWNOACTIVATE
+        self.root.update_idletasks()
         self.visible = True
-        print("Виртуальная клавиатура показана.")
+        print(f"Виртуальная клавиатура показана (HWND={self.root.winfo_id()}, ShowWindow={shown}).")
 
     def update(self) -> None:
         try:
@@ -595,7 +587,7 @@ def main() -> None:
         keyboard = VirtualKeyboard(screen_width, screen_height)
     except Exception as error:
         keyboard = None
-        print(f"Не удалось создать виртуальную клавиатуру: {error}")
+        print(f"Не удалось создать виртуальную клавиатуру: {type(error).__name__}: {error}")
 
     try:
         with mp_hands.Hands(
@@ -783,7 +775,16 @@ def main() -> None:
                 if keyboard is not None:
                     keyboard.update()
 
-                if cv2.waitKey(1) & 0xFF == ord("q"):
+                key = cv2.waitKey(1) & 0xFF
+                if key == ord("k"):
+                    if keyboard is not None:
+                        try:
+                            keyboard.toggle()
+                        except Exception as error:
+                            print(f"Ошибка переключения клавиатуры: {type(error).__name__}: {error}")
+                    else:
+                        print("Клавиатура не создана. Проверьте сообщение об ошибке при запуске.")
+                elif key == ord("q"):
                     break
     finally:
         release_mouse_buttons(mouse_state)
