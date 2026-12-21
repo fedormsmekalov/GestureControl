@@ -1,6 +1,5 @@
 import ctypes
 import json
-import subprocess
 import sys
 from pathlib import Path
 
@@ -38,6 +37,24 @@ def load_config() -> dict:
     with CONFIG_PATH.open("r", encoding="utf-8") as file:
         return json.load(file)
 
+
+def launch_windows_keyboard() -> tuple[bool, str]:
+    """Launch the classic Windows On-Screen Keyboard, with touch keyboard fallback."""
+    shell32 = ctypes.windll.shell32
+    osk_path = Path("C:/Windows/System32/osk.exe")
+    result = shell32.ShellExecuteW(None, "open", str(osk_path), None, None, 1)
+    if result > 32:
+        return True, "Экранная клавиатура Windows запущена."
+
+    # On some Windows installations osk.exe requires elevation. TabTip is the
+    # built-in touch keyboard and can usually be started without elevation.
+    tabtip_path = Path("C:/Program Files/Common Files/microsoft shared/ink/TabTip.exe")
+    if tabtip_path.exists():
+        fallback_result = shell32.ShellExecuteW(None, "open", str(tabtip_path), None, None, 1)
+        if fallback_result > 32:
+            return True, "Запущена сенсорная клавиатура Windows (TabTip)."
+
+    return False, f"Windows не смогла запустить клавиатуру (ShellExecute: {result})."
 
 def draw_snap_preview(frame, zone: str) -> None:
     """Show the selected screen area as an overlay in the camera preview."""
@@ -159,11 +176,8 @@ def main() -> None:
                 # A detected finger snap opens the built-in Windows On-Screen Keyboard.
                 # Do not launch it in the middle of an active window drag.
                 if snap_detected and drag_window is None:
-                    try:
-                        subprocess.Popen(["explorer.exe", "osk.exe"])
-                        print("Экранная клавиатура Windows вызвана.")
-                    except OSError as error:
-                        print(f"Не удалось запустить экранную клавиатуру: {error}")
+                    launched, message = launch_windows_keyboard()
+                    print(message)
 
                 if fist_detected:
                     fist_frames += 1
