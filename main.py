@@ -83,19 +83,38 @@ def update_mouse_controls(hand_landmarks, screen_width: int, screen_height: int,
         cursor_state["x"] += cursor_smoothing * (target_x - cursor_state["x"])
         cursor_state["y"] += cursor_smoothing * (target_y - cursor_state["y"])
 
-    cursor_x = round(cursor_state["x"])
-    cursor_y = round(cursor_state["y"])
-    ctypes.windll.user32.SetCursorPos(cursor_x, cursor_y)
+    # Ignore tiny motion: only move the OS cursor after the filtered target
+    # has shifted by more than 10 screen pixels from the last applied position.
+    movement_threshold = 10.0
+    if cursor_state.get("sent_x") is None or cursor_state.get("sent_y") is None:
+        cursor_state["sent_x"] = round(cursor_state["x"])
+        cursor_state["sent_y"] = round(cursor_state["y"])
+        ctypes.windll.user32.SetCursorPos(
+            cursor_state["sent_x"], cursor_state["sent_y"]
+        )
+    else:
+        delta_x = cursor_state["x"] - cursor_state["sent_x"]
+        delta_y = cursor_state["y"] - cursor_state["sent_y"]
+        if (delta_x * delta_x + delta_y * delta_y) ** 0.5 > movement_threshold:
+            cursor_state["sent_x"] = round(cursor_state["x"])
+            cursor_state["sent_y"] = round(cursor_state["y"])
+            ctypes.windll.user32.SetCursorPos(
+                cursor_state["sent_x"], cursor_state["sent_y"]
+            )
+
+    cursor_x = cursor_state["sent_x"]
+    cursor_y = cursor_state["sent_y"]
 
     index_distance = ((thumb.x - index_tip.x) ** 2 +
                       (thumb.y - index_tip.y) ** 2) ** 0.5
     pinky_distance = ((thumb.x - pinky_tip.x) ** 2 +
                       (thumb.y - pinky_tip.y) ** 2) ** 0.5
 
-    press_threshold = (0.28 / 3) * hand_scale
-    release_threshold = (0.40 / 3) * hand_scale
-    keyboard_press_threshold = 0.22 * hand_scale
-    keyboard_release_threshold = 0.30 * hand_scale
+    # Slightly wider press/release ranges make pinches easier to detect.
+    press_threshold = (0.34 / 3) * hand_scale
+    release_threshold = (0.46 / 3) * hand_scale
+    keyboard_press_threshold = 0.26 * hand_scale
+    keyboard_release_threshold = 0.36 * hand_scale
 
     # A wider threshold makes typing possible without pressing the fingertips hard.
     if keyboard is not None and keyboard.visible:
