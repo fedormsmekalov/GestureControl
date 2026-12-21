@@ -38,71 +38,28 @@ def load_config() -> dict:
         return json.load(file)
 
 
-def _find_keyboard_window():
-    """Return the handle of an already open Windows keyboard."""
-    user32 = ctypes.windll.user32
-    for window_class in ("OSKMainClass", "IPTip_Main_Window"):
-        hwnd = user32.FindWindowW(window_class, None)
-        if hwnd:
-            return hwnd
-    return None
+def _stop_keyboard_process(image_name: str) -> bool:
+    """Force-stop one specific Windows keyboard process if it is running."""
+    import subprocess
 
-
-def _activate_keyboard_window(hwnd) -> bool:
-    """Bring the keyboard to the foreground and give it keyboard focus."""
-    user32 = ctypes.windll.user32
-    kernel32 = ctypes.windll.kernel32
-
-    SW_RESTORE = 9
-    HWND_TOP = 0
-    SWP_NOSIZE = 0x0001
-    SWP_NOMOVE = 0x0002
-    SWP_SHOWWINDOW = 0x0040
-
-    user32.ShowWindow(hwnd, SW_RESTORE)
-    user32.SetWindowPos(
-        hwnd, HWND_TOP, 0, 0, 0, 0,
-        SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
+    result = subprocess.run(
+        ["taskkill", "/F", "/IM", image_name],
+        capture_output=True,
+        text=True,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        check=False,
     )
-
-    foreground = user32.GetForegroundWindow()
-    current_thread = kernel32.GetCurrentThreadId()
-    foreground_thread = user32.GetWindowThreadProcessId(foreground, None) if foreground else 0
-    keyboard_thread = user32.GetWindowThreadProcessId(hwnd, None)
-
-    attached_foreground = False
-    attached_keyboard = False
-    try:
-        if foreground_thread and foreground_thread != current_thread:
-            attached_foreground = bool(
-                user32.AttachThreadInput(current_thread, foreground_thread, True)
-            )
-        if keyboard_thread and keyboard_thread != current_thread:
-            attached_keyboard = bool(
-                user32.AttachThreadInput(current_thread, keyboard_thread, True)
-            )
-
-        user32.BringWindowToTop(hwnd)
-        activated = bool(user32.SetForegroundWindow(hwnd))
-        user32.SetActiveWindow(hwnd)
-        user32.SetFocus(hwnd)
-        return activated or user32.GetForegroundWindow() == hwnd
-    finally:
-        if attached_keyboard:
-            user32.AttachThreadInput(current_thread, keyboard_thread, False)
-        if attached_foreground:
-            user32.AttachThreadInput(current_thread, foreground_thread, False)
+    return result.returncode == 0
 
 
 def toggle_windows_keyboard() -> tuple[bool, str]:
-    """Toggle the Windows keyboard and activate it immediately after launch."""
-    user32 = ctypes.windll.user32
-    hwnd = _find_keyboard_window()
-
-    if hwnd:
-        if user32.PostMessageW(hwnd, 0x0010, 0, 0):  # WM_CLOSE
-            return True, "Экранная клавиатура закрывается."
-        return False, "Не удалось закрыть экранную клавиатуру."
+    """Close a running Windows keyboard process, or launch one if none is running."""
+    # Check both supported keyboard processes. Killing the process is more
+    # reliable than sending WM_CLOSE to a window that may not be discoverable.
+    if _stop_keyboard_process("osk.exe"):
+        return True, "Экранная клавиатура закрыта."
+    if _stop_keyboard_process("TabTip.exe"):
+        return True, "Сенсорная клавиатура Windows закрыта."
 
     shell32 = ctypes.windll.shell32
     osk_path = Path("C:/Windows/System32/osk.exe")
@@ -119,18 +76,7 @@ def toggle_windows_keyboard() -> tuple[bool, str]:
         if result <= 32:
             return False, f"Windows не смогла запустить клавиатуру (ShellExecute: {result})."
 
-    # The keyboard window may appear a little after ShellExecute returns.
-    import time
-    deadline = time.monotonic() + 2.0
-    while time.monotonic() < deadline:
-        hwnd = _find_keyboard_window()
-        if hwnd:
-            if _activate_keyboard_window(hwnd):
-                return True, "Клавиатура запущена и активирована."
-            return True, "Клавиатура запущена, но Windows не разрешила передать ей фокус."
-        time.sleep(0.05)
-
-    return True, "Команда запуска отправлена; окно клавиатуры пока не найдено."
+    return True, "Команда запуска экранной клавиатуры отправлена."
 
 def draw_snap_preview(frame, zone: str) -> None:
     """Show the selected screen area as an overlay in the camera preview."""
