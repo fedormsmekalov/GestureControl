@@ -585,6 +585,7 @@ def main() -> None:
     cursor_state = {"x": None, "y": None}
     try:
         keyboard = VirtualKeyboard(screen_width, screen_height)
+        print("Виртуальная клавиатура инициализирована. Нажмите K в окне камеры для проверки.")
     except Exception as error:
         keyboard = None
         print(f"Не удалось создать виртуальную клавиатуру: {type(error).__name__}: {error}")
