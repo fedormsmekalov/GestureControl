@@ -23,6 +23,7 @@ from actions.window_control import (
 )
 from gestures.fist import FistGesture
 from gestures.snap import FingerSnapGesture
+from gestures.v_sign import VSignGesture
 
 
 ROOT_DIR = Path(__file__).resolve().parent
@@ -173,6 +174,8 @@ KEYEVENTF_UNICODE = 0x0004
 INPUT_KEYBOARD = 1
 VK_BACK = 0x08
 VK_RETURN = 0x0D
+VK_MENU = 0x12
+VK_TAB = 0x09
 
 
 class KEYBDINPUT(ctypes.Structure):
@@ -245,6 +248,29 @@ def send_keyboard_input(key: str = "", virtual_key: int | None = None) -> bool:
     ]
     user32.SendInput.restype = ctypes.c_uint
     return user32.SendInput(2, events, ctypes.sizeof(INPUT)) == 2
+
+
+def send_alt_tab() -> bool:
+    """Send one complete Alt+Tab shortcut to Windows."""
+    user32 = ctypes.windll.user32
+    events = (INPUT * 4)()
+    sequence = (
+        (VK_MENU, 0),
+        (VK_TAB, 0),
+        (VK_TAB, KEYEVENTF_KEYUP),
+        (VK_MENU, KEYEVENTF_KEYUP),
+    )
+    for index, (virtual_key, flags) in enumerate(sequence):
+        events[index].type = INPUT_KEYBOARD
+        events[index].union.ki = KEYBDINPUT(virtual_key, 0, flags, 0, 0)
+
+    user32.SendInput.argtypes = [
+        ctypes.c_uint,
+        ctypes.POINTER(INPUT),
+        ctypes.c_int,
+    ]
+    user32.SendInput.restype = ctypes.c_uint
+    return user32.SendInput(4, events, ctypes.sizeof(INPUT)) == 4
 
 
 class VirtualKeyboard:
@@ -667,6 +693,7 @@ def main() -> None:
 
     gesture = FistGesture(curl_ratio=fist_config["curl_ratio"])
     snap_gesture = FingerSnapGesture()
+    v_sign_gesture = VSignGesture()
     stable_frames_required = max(1, detection_config["stable_frames"])
     missing_frames_to_reset = max(1, detection_config["missing_frames_to_reset"])
     sensitivity = fist_config["sensitivity"]
@@ -728,6 +755,7 @@ def main() -> None:
 
                 fist_detected = False
                 snap_detected = False
+                alt_tab_detected = False
                 hand_position = None
                 left_hand_present = False
                 right_hand_present = False
@@ -759,6 +787,7 @@ def main() -> None:
                                 pointer_id="right",
                             )
                             snap_detected = snap_gesture.detect(hand_landmarks)
+                            alt_tab_detected = v_sign_gesture.detect(hand_landmarks)
 
                         if display_config["show_landmarks"]:
                             mp_drawing.draw_landmarks(
@@ -766,6 +795,13 @@ def main() -> None:
                                 hand_landmarks,
                                 mp_hands.HAND_CONNECTIONS,
                             )
+
+                # A stable V sign on the right hand sends one Alt+Tab shortcut.
+                if alt_tab_detected:
+                    if send_alt_tab():
+                        print("Alt+Tab: переключение окна.")
+                    else:
+                        print("Не удалось отправить Alt+Tab.")
 
                 # A detected finger snap toggles the custom transparent keyboard.
                 if snap_detected and right_hand_present and drag_window is None and keyboard is not None:
