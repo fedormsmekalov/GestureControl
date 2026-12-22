@@ -245,9 +245,11 @@ class WindowSwitcher:
             return
         hwnd = self.windows[self.selected][0] if self.windows else None
         self.close()
-        if hwnd:
-            SW_RESTORE = 9
-            user32.ShowWindow(hwnd, SW_RESTORE)
+        if hwnd and user32.IsWindow(hwnd):
+            # Maximize the selected top-level window instead of merely restoring
+            # it to its previous (possibly minimized) size.
+            SW_MAXIMIZE = 3
+            user32.ShowWindow(hwnd, SW_MAXIMIZE)
             user32.SetForegroundWindow(hwnd)
 
     def close(self):
