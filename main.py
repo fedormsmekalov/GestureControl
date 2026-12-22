@@ -657,7 +657,7 @@ class VirtualKeyboard:
                 x1 = margin + col * (card_w + card_gap_x)
                 y1 = top + row * (card_h + card_gap_y)
                 self.keys.append({
-                    "label": app["name"], "action": ("launch_app", start + i),
+                    "label": app["name"], "action": ("launch_app", self.apps.index(app)),
                     "x1": x1, "y1": y1, "x2": x1 + card_w, "y2": y1 + card_h,
                 })
             nav_y = round(self.height * 0.88)
@@ -681,12 +681,6 @@ class VirtualKeyboard:
                 text="ПОИСК: " + (self.search_query or "введите название приложения"),
                 fill="#ffffff", font=("Segoe UI", self.title_font_size + 5, "bold"),
             )
-            done_y = round(self.height * 0.89)
-            self.keys.append({
-                "label": "ГОТОВО — ПОКАЗАТЬ РЕЗУЛЬТАТЫ", "action": ("search_done",),
-                "x1": self.width * 0.30, "y1": done_y,
-                "x2": self.width * 0.70, "y2": done_y + max(40, round(self.height * 0.07)),
-            })
 
         row_y = (
             round(self.height * 0.15),
@@ -749,7 +743,8 @@ class VirtualKeyboard:
             (",", ("char", ","), round(kw * 0.65)),
             ("SPACE", ("char", " "), round(kw * 4.0)),
             (".", ("char", "."), round(kw * 0.65)),
-            ("↵", ("enter",), round(kw * 1.15)),
+            ("ГОТОВО" if self.search_active else "↵",
+             ("search_done",) if self.search_active else ("enter",), round(kw * 1.35 if self.search_active else kw * 1.15)),
         ]
         add_row(bottom, bottom_y)
 
