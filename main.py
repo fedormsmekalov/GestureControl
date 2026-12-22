@@ -718,9 +718,9 @@ class VirtualKeyboard:
             )
 
         row_y = (
-            round(self.height * 0.15),
-            round(self.height * 0.34),
-            round(self.height * 0.53),
+            round(self.height * (0.22 if self.search_active else 0.15)),
+            round(self.height * (0.40 if self.search_active else 0.34)),
+            round(self.height * (0.58 if self.search_active else 0.53)),
         )
 
         def add_row(items, y, centered=True):
@@ -757,7 +757,7 @@ class VirtualKeyboard:
             for chars, y in rows:
                 add_row([(char, ("char", char), kw) for char in chars], y)
 
-        arrow_y = round(self.height * 0.70)
+        arrow_y = round(self.height * (0.75 if self.search_active else 0.70))
         arrow_width = round(kw * 1.0)
         arrow_gap = max(gap, round(kw * 0.12))
         arrow_items = [
@@ -770,7 +770,7 @@ class VirtualKeyboard:
             self._add_key(label, action, arrow_x, arrow_y, width)
             arrow_x += width + arrow_gap
 
-        bottom_y = round(self.height * 0.84)
+        bottom_y = round(self.height * (0.88 if self.search_active else 0.84))
         mode_label = "?123" if self.keyboard_mode == "letters" else ("ABC" if self.keyboard_mode == "symbols" else "=\\<")
         bottom = [
             (mode_label, ("mode",), round(kw * 1.15)),
@@ -793,7 +793,12 @@ class VirtualKeyboard:
             5, 5, self.width - 5, self.height - 5,
             fill="#131d2b", outline="#718096", width=2,
         )
-        title = "GESTURECONTROL  ·  ВЫБЕРИТЕ ПРИЛОЖЕНИЕ" if self.view == "apps" else "GESTURECONTROL  ·  TOUCH TO TYPE"
+        title = (
+            "GESTURECONTROL  ·  ВЫБЕРИТЕ ПРИЛОЖЕНИЕ" if self.view == "apps"
+            else ("GESTURECONTROL  ·  ПОИСК ПРИЛОЖЕНИЯ" if self.search_active
+                  else ("GESTURECONTROL  ·  СТАТИСТИКА WINDOWS" if self.view == "stats"
+                        else "GESTURECONTROL  ·  TOUCH TO TYPE"))
+        )
         self.canvas.create_text(
             18, 22, text=title, anchor="w",
             fill="#cbd5e1", font=("Segoe UI", self.title_font_size, "bold"),
