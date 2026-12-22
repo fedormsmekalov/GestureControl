@@ -272,14 +272,14 @@ class VirtualKeyboard:
 
         # Scale the layout to the current display resolution.
         self.KEY_GAP = max(6, round(self.width * 0.008))
-        self.KEY_HEIGHT = max(54, round(self.height * 0.105))
-        horizontal_margin = round(self.width * 0.035)
+        self.KEY_HEIGHT = max(64, round(self.height * 0.135))
+        horizontal_margin = round(self.width * 0.025)
         self.KEY_WIDTH = max(
             42,
-            (self.width - 2 * horizontal_margin - 12 * self.KEY_GAP) // 13,
+            (self.width - 2 * horizontal_margin - 11 * self.KEY_GAP) // 12,
         )
         self.key_width = self.KEY_WIDTH
-        self.key_font_size = max(16, round(self.height * 0.027))
+        self.key_font_size = max(19, round(self.height * 0.032))
         self.title_font_size = max(11, round(self.height * 0.017))
         self.visible = False
         self.language = "EN"
