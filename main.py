@@ -13,17 +13,6 @@ try:
 except ImportError:
     tk = None
 
-from actions.window_control import (
-    get_foreground_window,
-    get_snap_rect,
-    get_snap_zone,
-    get_release_action,
-    apply_release_action,
-    move_window,
-    prepare_window_for_drag,
-    snap_window,
-)
-from gestures.fist import FistGesture
 from gestures.snap import FingerSnapGesture
 from gestures.v_sign import VSignGesture
 from click_tuning import (
@@ -37,16 +26,6 @@ from click_tuning import (
 
 ROOT_DIR = Path(__file__).resolve().parent
 CONFIG_PATH = ROOT_DIR / "config.json"
-
-SNAP_LABELS = {
-    "left": "LEFT HALF",
-    "right": "RIGHT HALF",
-    "top_left": "TOP-LEFT QUARTER",
-    "top_right": "TOP-RIGHT QUARTER",
-    "bottom_left": "BOTTOM-LEFT QUARTER",
-    "bottom_right": "BOTTOM-RIGHT QUARTER",
-}
-
 
 def load_config() -> dict:
     with CONFIG_PATH.open("r", encoding="utf-8") as file:
@@ -717,37 +696,6 @@ class VirtualKeyboard:
             pass
 
 
-def draw_snap_preview(frame, zone: str) -> None:
-    """Show the selected screen area as an overlay in the camera preview."""
-    if zone is None:
-        return
-
-    target = get_snap_rect(zone)
-    if target is None:
-        return
-
-    x, y, width, height = target
-    frame_height, frame_width = frame.shape[:2]
-    screen_width = ctypes.windll.user32.GetSystemMetrics(0)
-    screen_height = ctypes.windll.user32.GetSystemMetrics(1)
-
-    x1 = max(0, min(frame_width - 1, round(x / screen_width * frame_width)))
-    y1 = max(0, min(frame_height - 1, round(y / screen_height * frame_height)))
-    x2 = max(0, min(frame_width - 1, round((x + width) / screen_width * frame_width)))
-    y2 = max(0, min(frame_height - 1, round((y + height) / screen_height * frame_height)))
-
-    overlay = frame.copy()
-    cv2.rectangle(overlay, (x1, y1), (x2, y2), (0, 210, 255), -1)
-    cv2.addWeighted(overlay, 0.22, frame, 0.78, 0, frame)
-    cv2.rectangle(frame, (x1, y1), (x2, y2), (0, 210, 255), 3)
-
-    label = SNAP_LABELS.get(zone, zone.upper())
-    cv2.putText(
-        frame, label, (max(12, x1 + 12), max(28, y1 + 32)),
-        cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 210, 255), 2,
-    )
-
-
 def main() -> None:
     try:
         config = load_config()
@@ -758,22 +706,8 @@ def main() -> None:
     camera_config = config["camera"]
     display_config = config["display"]
     detection_config = config["detection"]
-    fist_config = config["gestures"]["fist"]
-    snap_config = config.get("snap", {})
-
-    if not fist_config.get("enabled", False):
-        print("Жест fist отключён в config.json.")
-        return
-
-    gesture = FistGesture(curl_ratio=fist_config["curl_ratio"])
     snap_gesture = FingerSnapGesture()
-    v_sign_gesture = VSignGesture()
-    stable_frames_required = max(1, detection_config["stable_frames"])
-    missing_frames_to_reset = max(1, detection_config["missing_frames_to_reset"])
-    sensitivity = fist_config["sensitivity"]
-    snap_enabled = snap_config.get("enabled", True)
-    snap_edge_margin = max(1, snap_config.get("edge_margin", 55))
-    smoothing = min(1.0, max(0.05, float(fist_config.get("smoothing", 0.25))))
+    left_alt_tab_gesture = VSignGesture()
 
     camera = cv2.VideoCapture(camera_config["index"])
     camera.set(cv2.CAP_PROP_FRAME_WIDTH, camera_config["width"])
@@ -788,16 +722,6 @@ def main() -> None:
     screen_width = ctypes.windll.user32.GetSystemMetrics(0)
     screen_height = ctypes.windll.user32.GetSystemMetrics(1)
 
-    fist_frames = 0
-    missing_frames = 0
-    hand_lost_frames = 0
-    drag_window = None
-    start_hand_position = None
-    start_window_position = None
-    target_title = ""
-    snap_candidate = None
-    smoothed_x = None
-    smoothed_y = None
     mouse_state = {"left": False, "right": False}
     left_keyboard_state = {"left": False, "right": False, "key_pinch": False}
     cursor_state = {"x": None, "y": None}
@@ -827,10 +751,8 @@ def main() -> None:
                 rgb_frame = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
                 results = hands.process(rgb_frame)
 
-                fist_detected = False
                 snap_detected = False
                 alt_tab_detected = False
-                hand_position = None
                 left_hand_present = False
                 right_hand_present = False
 
@@ -839,14 +761,21 @@ def main() -> None:
                         handedness = results.multi_handedness[hand_index].classification[0].label
                         if handedness == "Left":
                             left_hand_present = True
+                            # Alt+Tab is controlled exclusively by the left hand.
+                            alt_tab_detected = left_alt_tab_gesture.detect(hand_landmarks)
                             if keyboard is not None and keyboard.visible:
-                                update_mouse_controls(hand_landmarks, screen_width, screen_height, left_keyboard_state, left_cursor_state, keyboard, keyboard_only=True, pointer_id="left")
-                            else:
-                                fist_detected = gesture.detect(hand_landmarks)
-                                hand_position = gesture.get_position(hand_landmarks)
+                                update_mouse_controls(
+                                    hand_landmarks,
+                                    screen_width,
+                                    screen_height,
+                                    left_keyboard_state,
+                                    left_cursor_state,
+                                    keyboard,
+                                    keyboard_only=True,
+                                    pointer_id="left",
+                                )
                         elif handedness == "Right":
-                            # All other gestures (cursor, clicks, keyboard, finger snap)
-                            # are handled only by the right hand.
+                            # Cursor, clicks, keyboard toggle and finger snap use the right hand.
                             right_hand_present = True
                             update_mouse_controls(
                                 hand_landmarks,
@@ -855,13 +784,10 @@ def main() -> None:
                                 mouse_state,
                                 cursor_state,
                                 keyboard,
-                                # Keep the native Windows cursor tracking the right thumb,
-                                # including while the virtual keyboard is open.
                                 keyboard_only=False,
                                 pointer_id="right",
                             )
                             snap_detected = snap_gesture.detect(hand_landmarks)
-                            alt_tab_detected = v_sign_gesture.detect(hand_landmarks)
 
                         if display_config["show_landmarks"]:
                             mp_drawing.draw_landmarks(
@@ -870,156 +796,21 @@ def main() -> None:
                                 mp_hands.HAND_CONNECTIONS,
                             )
 
-                if not right_hand_present:
-                    v_sign_gesture.reset()
+                if not left_hand_present:
+                    left_alt_tab_gesture.reset()
 
-                # A stable V sign on the right hand sends one Alt+Tab shortcut.
+                # A stable fully-open left hand sends one Alt+Tab shortcut.
                 if alt_tab_detected:
                     if send_alt_tab():
                         print("Alt+Tab: переключение окна.")
                     else:
                         print("Не удалось отправить Alt+Tab.")
 
-                # A detected finger snap toggles the custom transparent keyboard.
-                if snap_detected and right_hand_present and drag_window is None and keyboard is not None:
+                # A detected finger snap on the right hand toggles the keyboard.
+                if snap_detected and right_hand_present and keyboard is not None:
                     keyboard.toggle()
 
-                if keyboard is not None and keyboard.visible:
-                    fist_detected = False
-                    if drag_window is not None:
-                        drag_window = None
-                        start_hand_position = None
-                        start_window_position = None
-                        smoothed_x = None
-                        smoothed_y = None
-                        target_title = ""
-                        snap_candidate = None
-                        missing_frames = 0
-                        hand_lost_frames = 0
-
-                if fist_detected:
-                    fist_frames += 1
-                    missing_frames = 0
-                    hand_lost_frames = 0
-                else:
-                    fist_frames = 0
-                    if drag_window is not None:
-                        if left_hand_present:
-                            # An open hand means an intentional release.
-                            missing_frames += 1
-                            hand_lost_frames = 0
-                        else:
-                            # Losing the hand is not a snap gesture. Stop safely
-                            # without snapping the window to the bottom edge.
-                            hand_lost_frames += 1
-                            missing_frames = 0
-
-                # Capture the active application after a stable fist is detected.
-                if (
-                    fist_frames >= stable_frames_required
-                    and drag_window is None
-                    and hand_position is not None
-                ):
-                    target = get_foreground_window()
-                    if target is not None:
-                        candidate_hwnd, _, candidate_title = target
-                        resized_rect = prepare_window_for_drag(candidate_hwnd)
-                        if resized_rect is not None:
-                            drag_window = candidate_hwnd
-                            target_title = candidate_title
-                            start_hand_position = hand_position
-                            # Start movement from the resized window position.
-                            # Its dimensions remain quarter-screen for the whole drag.
-                            start_window_position = (resized_rect.left, resized_rect.top)
-                            snap_candidate = None
-                            smoothed_x = float(resized_rect.left)
-                            smoothed_y = float(resized_rect.top)
-                            print(f"Перетаскивание окна (размер 1/4 экрана): {target_title}")
-                        else:
-                            print("Не удалось подготовить окно к перетаскиванию.")
-                    else:
-                        print("Не удалось выбрать активное окно. Сначала активируйте нужное окно.")
-
-                # Move the window while the fist is held, and continuously update
-                # the snap candidate from the window's actual position.
-                if drag_window is not None and fist_detected and hand_position is not None:
-                    dx = (hand_position[0] - start_hand_position[0]) * screen_width * sensitivity
-                    dy = (hand_position[1] - start_hand_position[1]) * screen_height * sensitivity
-                    target_x = start_window_position[0] + dx
-                    target_y = start_window_position[1] + dy
-
-                    # Exponential smoothing filters small frame-to-frame hand jitter.
-                    if smoothed_x is None or smoothed_y is None:
-                        smoothed_x = float(target_x)
-                        smoothed_y = float(target_y)
-                    else:
-                        smoothed_x += smoothing * (target_x - smoothed_x)
-                        smoothed_y += smoothing * (target_y - smoothed_y)
-
-                    new_x = round(smoothed_x)
-                    new_y = round(smoothed_y)
-
-                    if not move_window(drag_window, new_x, new_y):
-                        drag_window = None
-                        target_title = ""
-                        snap_candidate = None
-                    elif snap_enabled:
-                        snap_candidate = get_snap_zone(drag_window, snap_edge_margin)
-                    else:
-                        snap_candidate = None
-
-                # A visible open hand releases and optionally snaps the window.
-                if drag_window is not None and missing_frames >= missing_frames_to_reset:
-                    if snap_candidate is not None and snap_enabled:
-                        if snap_window(drag_window, snap_candidate):
-                            print(f"Окно закреплено: {SNAP_LABELS[snap_candidate]}")
-                        else:
-                            print("Не удалось закрепить окно.")
-                    else:
-                        release_action = get_release_action(drag_window, snap_edge_margin)
-                        if release_action and apply_release_action(drag_window, release_action):
-                            action_label = "развёрнуто на весь экран" if release_action == "maximize" else "свёрнуто"
-                            print(f"Окно {action_label}: {target_title}")
-                        else:
-                            print(f"Перетаскивание завершено: {target_title}")
-
-                    drag_window = None
-                    start_hand_position = None
-                    start_window_position = None
-                    smoothed_x = None
-                    smoothed_y = None
-                    target_title = ""
-                    snap_candidate = None
-                    missing_frames = 0
-                    hand_lost_frames = 0
-
-                # If the hand disappears from the camera, finish without snapping.
-                if drag_window is not None and hand_lost_frames >= missing_frames_to_reset:
-                    print(f"Рука потеряна — окно оставлено на месте: {target_title}")
-                    drag_window = None
-                    start_hand_position = None
-                    start_window_position = None
-                    target_title = ""
-                    snap_candidate = None
-                    missing_frames = 0
-                    hand_lost_frames = 0
-
-                if drag_window is not None:
-                    if snap_candidate:
-                        status = f"RELEASE TO SNAP: {SNAP_LABELS[snap_candidate]}"
-                        status_color = (0, 210, 255)
-                    else:
-                        status = f"DRAGGING: {target_title[:32]}"
-                        status_color = (0, 255, 0)
-                elif fist_detected:
-                    status = "FIST: preparing..."
-                    status_color = (0, 200, 255)
-                else:
-                    status = "Make a fist to grab active window"
-                    status_color = (255, 255, 255)
-
-                if drag_window is not None and snap_candidate and snap_config.get("preview", True):
-                    draw_snap_preview(frame, snap_candidate)
+                status = "Left hand: fully extend all fingers for Alt+Tab"
 
                 cv2.putText(
                     frame,
