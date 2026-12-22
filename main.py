@@ -1,4 +1,7 @@
 import ctypes
+import codecs
+import struct
+import winreg
 import json
 import math
 import os
@@ -360,9 +363,8 @@ class VirtualKeyboard:
         self.apps_per_page = 16
         self.search_query = ""
         self.search_active = False
-        self._stats_last_refresh = 0.0
-        self._stats_cache = {}
-        self._cpu_sample = None
+        self.app_sort_mode = "usage"
+        self._usage_counts = {}
         self.hovered_key = None
         self.left_hovered_key = None
         self.flash_tokens = {}
@@ -494,8 +496,9 @@ class VirtualKeyboard:
         except (OSError, subprocess.SubprocessError, json.JSONDecodeError, TypeError):
             pass
 
-        self.apps = sorted(found.values(), key=lambda item: item["name"].casefold())
-        self.apps_page = min(self.apps_page, max(0, (len(self.apps) - 1) // self.apps_per_page))
+        self.apps = list(found.values())
+        self._usage_counts = self._read_windows_app_usage()
+        self.apps_page = min(self.apps_page, max(0, (len(self._filtered_apps()) - 1) // self.apps_per_page))
 
     def _open_app(self, app: dict) -> bool:
         """Launch a selected Start-menu shortcut or packaged Windows app."""
@@ -513,73 +516,63 @@ class VirtualKeyboard:
             print(f"Не удалось запустить {app['name']}: {error}")
             return False
 
+    def _read_windows_app_usage(self) -> dict:
+        """Read approximate launch counts from Windows Explorer UserAssist."""
+        counts = {}
+        base = r"Software\Microsoft\Windows\CurrentVersion\Explorer\UserAssist"
+        try:
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, base) as root:
+                for index in range(winreg.QueryInfoKey(root)[0]):
+                    try:
+                        guid = winreg.EnumKey(root, index)
+                        path = base + "\\" + guid + r"\Count"
+                        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, path) as key:
+                            for value_index in range(winreg.QueryInfoKey(key)[1]):
+                                try:
+                                    encoded, data, kind = winreg.EnumValue(key, value_index)
+                                    if kind != winreg.REG_BINARY or not isinstance(data, bytes) or len(data) < 8:
+                                        continue
+                                    decoded = codecs.decode(encoded, "rot_13").casefold()
+                                    run_count = struct.unpack_from("<I", data, 4)[0]
+                                    if run_count:
+                                        normalized = decoded.replace("/", "\\")
+                                        basename = normalized.rsplit("\\", 1)[-1]
+                                        for token in (decoded, basename, basename.rsplit(".", 1)[0]):
+                                            counts[token] = max(counts.get(token, 0), run_count)
+                                except (OSError, ValueError, TypeError, struct.error):
+                                    continue
+                    except OSError:
+                        continue
+        except OSError:
+            pass
+        return counts
+
+    def _app_usage_count(self, app: dict) -> int:
+        name = app["name"].casefold()
+        target = str(app.get("target", "")).casefold().replace("/", "\\")
+        candidates = (name, target, target.rsplit("\\", 1)[-1],
+                      target.rsplit("\\", 1)[-1].rsplit(".", 1)[0])
+        for candidate in candidates:
+            if candidate in self._usage_counts:
+                return self._usage_counts[candidate]
+        for key, count in self._usage_counts.items():
+            if len(key) > 5 and (key in target or name in key):
+                return count
+        return 0
+
     def _filtered_apps(self):
         query = self.search_query.casefold().strip()
-        if not query:
-            return self.apps
-        return [app for app in self.apps if query in app["name"].casefold()]
-
-    def _read_windows_stats(self) -> dict:
-        """Read basic system statistics using Windows and Python standard APIs."""
-        stats = {"cpu": "—", "memory": "—", "disk": "—", "uptime": "—"}
-        try:
-            class MEMORYSTATUSEX(ctypes.Structure):
-                _fields_ = [
-                    ("dwLength", ctypes.c_ulong), ("dwMemoryLoad", ctypes.c_ulong),
-                    ("ullTotalPhys", ctypes.c_ulonglong), ("ullAvailPhys", ctypes.c_ulonglong),
-                    ("ullTotalPageFile", ctypes.c_ulonglong), ("ullAvailPageFile", ctypes.c_ulonglong),
-                    ("ullTotalVirtual", ctypes.c_ulonglong), ("ullAvailVirtual", ctypes.c_ulonglong),
-                    ("ullAvailExtendedVirtual", ctypes.c_ulonglong),
-                ]
-            memory = MEMORYSTATUSEX()
-            memory.dwLength = ctypes.sizeof(memory)
-            if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(memory)):
-                used = memory.ullTotalPhys - memory.ullAvailPhys
-                total_gb = memory.ullTotalPhys / (1024 ** 3)
-                used_gb = used / (1024 ** 3)
-                stats["memory"] = f"{used_gb:.1f} / {total_gb:.1f} ГБ ({memory.dwMemoryLoad}%)"
-        except (AttributeError, OSError):
-            pass
-
-        try:
-            disk = shutil.disk_usage(os.environ.get("SystemDrive", "C:") + "\\")
-            stats["disk"] = f"{(disk.used / 1024**3):.0f} / {(disk.total / 1024**3):.0f} ГБ"
-        except (OSError, ValueError):
-            pass
-
-        try:
-            uptime_seconds = ctypes.windll.kernel32.GetTickCount64() // 1000
-            hours, remainder = divmod(int(uptime_seconds), 3600)
-            days, hours = divmod(hours, 24)
-            stats["uptime"] = f"{days} дн. {hours} ч. {remainder // 60} мин."
-        except (AttributeError, OSError):
-            pass
-
-        try:
-            class FILETIME(ctypes.Structure):
-                _fields_ = [("low", ctypes.c_ulong), ("high", ctypes.c_ulong)]
-            idle, kernel, user = FILETIME(), FILETIME(), FILETIME()
-            if ctypes.windll.kernel32.GetSystemTimes(
-                ctypes.byref(idle), ctypes.byref(kernel), ctypes.byref(user)
-            ):
-                def ft(value):
-                    return (value.high << 32) | value.low
-                total = ft(kernel) + ft(user)
-                idle_value = ft(idle)
-                previous = self._cpu_sample
-                self._cpu_sample = (total, idle_value)
-                if previous:
-                    total_delta = total - previous[0]
-                    idle_delta = idle_value - previous[1]
-                    if total_delta > 0:
-                        usage = max(0.0, min(100.0, 100.0 * (total_delta - idle_delta) / total_delta))
-                        stats["cpu"] = f"{usage:.0f}%"
-        except (AttributeError, OSError):
-            pass
-        return stats
+        apps = self.apps
+        if query:
+            apps = [app for app in apps
+                    if query in app["name"].casefold()
+                    or any(query in alias for alias in app.get("aliases", ()))]
+        if self.app_sort_mode == "usage":
+            return sorted(apps, key=lambda app: (-self._app_usage_count(app), app["name"].casefold()))
+        return sorted(apps, key=lambda app: app["name"].casefold())
 
     def _build_keys(self) -> None:
-        """Build the active keyboard, app search, or Windows statistics view."""
+        """Build the active keyboard or installed-app view."""
         self.keys = []
         kw = self.key_width
         gap = self.KEY_GAP
@@ -592,40 +585,17 @@ class VirtualKeyboard:
 
         # Never show a tab for the view that is already open.
         if self.view == "keyboard":
-            tabs = [("▦  ПРИЛОЖЕНИЯ", ("tab", "apps")), ("▤  СТАТИСТИКА", ("tab", "stats"))]
+            tabs = [("▦  ПРИЛОЖЕНИЯ", ("tab", "apps"))]
         elif self.view == "apps":
-            tabs = [("⌨  КЛАВИАТУРА", ("tab", "keyboard")), ("▤  СТАТИСТИКА", ("tab", "stats"))]
+            tabs = [("⌨  КЛАВИАТУРА", ("tab", "keyboard"))]
         else:
-            tabs = [("⌨  КЛАВИАТУРА", ("tab", "keyboard")), ("▦  ПРИЛОЖЕНИЯ", ("tab", "apps"))]
+            tabs = [("⌨  КЛАВИАТУРА", ("tab", "keyboard"))]
         for label, action in tabs:
             self.keys.append({
                 "label": label, "action": action,
                 "x1": tab_x, "y1": tab_y, "x2": tab_x + tab_w, "y2": tab_y + tab_h,
             })
             tab_x += tab_w + tab_gap
-
-        if self.view == "stats":
-            stats = self._stats_cache
-            items = [
-                ("ЗАГРУЗКА ПРОЦЕССОРА", stats.get("cpu", "Сбор данных…")),
-                ("ОПЕРАТИВНАЯ ПАМЯТЬ", stats.get("memory", "Сбор данных…")),
-                ("СИСТЕМНЫЙ ДИСК", stats.get("disk", "Сбор данных…")),
-                ("ВРЕМЯ РАБОТЫ WINDOWS", stats.get("uptime", "Сбор данных…")),
-            ]
-            margin_x = round(self.width * 0.10)
-            top = round(self.height * 0.22)
-            card_gap = round(self.width * 0.025)
-            card_w = (self.width - 2 * margin_x - card_gap) // 2
-            card_h = round(self.height * 0.22)
-            for i, (heading, value) in enumerate(items):
-                row, col = divmod(i, 2)
-                x1 = margin_x + col * (card_w + card_gap)
-                y1 = top + row * (card_h + round(self.height * 0.035))
-                self.keys.append({
-                    "label": heading + "\\n" + value, "action": ("noop",),
-                    "x1": x1, "y1": y1, "x2": x1 + card_w, "y2": y1 + card_h,
-                })
-            return
 
         if self.view == "apps":
             self._scan_installed_apps()
@@ -667,6 +637,13 @@ class VirtualKeyboard:
             nav_y = round(self.height * 0.88)
             nav_h = max(38, round(self.height * 0.07))
             nav_w = max(130, round(self.width * 0.12))
+            sort_label = "ЧАСТО ИСПОЛЬЗУЕМЫЕ" if self.app_sort_mode == "usage" else "ПО АЛФАВИТУ"
+            sort_w = min(round(self.width * 0.30), round(self.width * 0.34))
+            self.keys.append({
+                "label": sort_label, "action": ("sort_apps",),
+                "x1": self.width - margin - sort_w, "y1": round(self.height * 0.145),
+                "x2": self.width - margin, "y2": round(self.height * 0.145) + search_h,
+            })
             self.keys.extend([
                 {"label": "← НАЗАД", "action": ("apps_page", -1),
                  "x1": margin, "y1": nav_y, "x2": margin + nav_w, "y2": nav_y + nav_h},
@@ -791,8 +768,6 @@ class VirtualKeyboard:
                 font_size = max(11, min(18, round(self.key_font_size * 0.56)))
             elif is_navigation:
                 font_size = max(10, min(15, round(self.key_font_size * 0.46)))
-            elif self.view == "stats":
-                font_size = max(11, min(17, round(self.key_font_size * 0.56)))
             else:
                 font_size = self.key_font_size
             label = key["label"]
@@ -918,9 +893,6 @@ class VirtualKeyboard:
             self.search_active = False
             if self.view == "apps":
                 self.apps_page = 0
-            if self.view == "stats":
-                self._stats_cache = self._read_windows_stats()
-                self._stats_last_refresh = time.monotonic()
             self.hovered_key = None
             self.left_hovered_key = None
             self._draw()
@@ -940,6 +912,11 @@ class VirtualKeyboard:
             if 0 <= action[1] < len(self.apps):
                 return self._open_app(self.apps[action[1]])
             return False
+        if kind == "sort_apps":
+            self.app_sort_mode = "alphabetical" if self.app_sort_mode == "usage" else "usage"
+            self.apps_page = 0
+            self._draw()
+            return True
         if kind == "apps_page":
             filtered_apps = self._filtered_apps()
             page_count = max(1, (len(filtered_apps) + self.apps_per_page - 1) // self.apps_per_page)
@@ -1027,10 +1004,6 @@ class VirtualKeyboard:
 
     def update(self) -> None:
         try:
-            if self.visible and self.view == "stats" and time.monotonic() - self._stats_last_refresh >= 1.0:
-                self._stats_cache = self._read_windows_stats()
-                self._stats_last_refresh = time.monotonic()
-                self._draw()
             self.root.update()
         except tk.TclError:
             self.visible = False
