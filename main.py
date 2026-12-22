@@ -553,7 +553,7 @@ class VirtualKeyboard:
             nav_h = max(38, round(self.height * 0.07))
             nav_w = max(130, round(self.width * 0.12))
             self.keys.append({
-                "label": "← НАЗАД", "action": ("apps_page", -1),
+                "label": "← ПРЕД.", "action": ("apps_page", -1),
                 "x1": margin, "y1": nav_y, "x2": margin + nav_w, "y2": nav_y + nav_h,
             })
             self.keys.append({
