@@ -360,7 +360,7 @@ class VirtualKeyboard:
         self.view = "keyboard"  # keyboard or apps
         self.apps = []
         self.apps_page = 0
-        self.apps_per_page = 16
+        self.apps_per_page = 25
         self.search_query = ""
         self.search_active = False
         self.app_sort_mode = "usage"
@@ -697,14 +697,14 @@ class VirtualKeyboard:
             filtered_apps = self._filtered_apps()
             top = round(self.height * 0.245)
             bottom = round(self.height * 0.835)
-            columns, rows = 4, 4
-            margin = round(self.width * 0.045)
-            card_gap_x = max(10, round(self.width * 0.018))
-            card_gap_y = max(8, round(self.height * 0.018))
+            columns, rows = 5, 5
+            margin = round(self.width * 0.03)
+            card_gap_x = max(6, round(self.width * 0.01))
+            card_gap_y = max(5, round(self.height * 0.01))
             slot_w = (self.width - 2 * margin - (columns - 1) * card_gap_x) // columns
             slot_h = (bottom - top - (rows - 1) * card_gap_y) // rows
-            card_w = round(slot_w * 0.88)
-            card_h = round(slot_h * 0.84)
+            card_w = round(slot_w * 0.96)
+            card_h = round(slot_h * 0.94)
             page_count = max(1, (len(filtered_apps) + self.apps_per_page - 1) // self.apps_per_page)
             self.apps_page = min(self.apps_page, page_count - 1)
             start = self.apps_page * self.apps_per_page
@@ -864,7 +864,7 @@ class VirtualKeyboard:
             is_navigation = action_kind == "apps_page"
             is_search = action_kind == "search"
             if is_app_card:
-                font_size = max(9, min(14, round(self.key_font_size * 0.36)))
+                font_size = max(9, min(13, round(self.key_font_size * 0.34)))
             elif is_tab or is_search:
                 font_size = max(11, min(18, round(self.key_font_size * 0.56)))
             elif is_navigation:
