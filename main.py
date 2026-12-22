@@ -14,7 +14,8 @@ except ImportError:
     tk = None
 
 from gestures.snap import FingerSnapGesture
-from gestures.v_sign import VSignGesture
+from gestures.fist import FistGesture
+from actions.window_switcher import WindowSwitcher
 from click_tuning import (
     MOUSE_PRESS_RATIO,
     MOUSE_RELEASE_RATIO,
@@ -707,7 +708,7 @@ def main() -> None:
     display_config = config["display"]
     detection_config = config["detection"]
     snap_gesture = FingerSnapGesture()
-    left_alt_tab_gesture = VSignGesture()
+    left_fist_gesture = FistGesture()
 
     camera = cv2.VideoCapture(camera_config["index"])
     camera.set(cv2.CAP_PROP_FRAME_WIDTH, camera_config["width"])
@@ -734,6 +735,13 @@ def main() -> None:
         print(f"Не удалось создать виртуальную клавиатуру: {type(error).__name__}: {error}")
 
     try:
+        window_switcher = WindowSwitcher()
+        print("Переключатель окон готов: левый кулак открывает, движение выбирает, раскрытая ладонь подтверждает.")
+    except Exception as error:
+        window_switcher = None
+        print(f"Не удалось создать переключатель окон: {type(error).__name__}: {error}")
+
+    try:
         with mp_hands.Hands(
             static_image_mode=False,
             max_num_hands=2,
@@ -752,7 +760,7 @@ def main() -> None:
                 results = hands.process(rgb_frame)
 
                 snap_detected = False
-                alt_tab_detected = False
+                fist_event = None
                 left_hand_present = False
                 right_hand_present = False
 
@@ -761,9 +769,12 @@ def main() -> None:
                         handedness = results.multi_handedness[hand_index].classification[0].label
                         if handedness == "Left":
                             left_hand_present = True
-                            # Alt+Tab is controlled exclusively by the left hand.
-                            alt_tab_detected = left_alt_tab_gesture.detect(hand_landmarks)
-                            if keyboard is not None and keyboard.visible:
+                            # A stable left fist opens the 2D window picker.
+                            fist_event = left_fist_gesture.update(hand_landmarks)
+                            if window_switcher is not None and window_switcher.visible:
+                                if left_fist_gesture.closed:
+                                    window_switcher.update_selection(hand_landmarks)
+                            elif keyboard is not None and keyboard.visible:
                                 update_mouse_controls(
                                     hand_landmarks,
                                     screen_width,
@@ -797,20 +808,24 @@ def main() -> None:
                             )
 
                 if not left_hand_present:
-                    left_alt_tab_gesture.reset()
+                    left_fist_gesture.reset()
+                    if window_switcher is not None and window_switcher.visible:
+                        # Losing tracking must never accidentally confirm a window.
+                        window_switcher.cancel()
 
-                # A stable fully-open left hand sends one Alt+Tab shortcut.
-                if alt_tab_detected:
-                    if send_alt_tab():
-                        print("Alt+Tab: переключение окна.")
-                    else:
-                        print("Не удалось отправить Alt+Tab.")
+                if window_switcher is not None:
+                    if fist_event == "closed" and not window_switcher.visible:
+                        if window_switcher.open():
+                            print("Выбор окна открыт.")
+                    elif fist_event == "opened" and window_switcher.visible:
+                        window_switcher.confirm()
+                        print("Окно выбрано.")
 
                 # A detected finger snap on the right hand toggles the keyboard.
                 if snap_detected and right_hand_present and keyboard is not None:
                     keyboard.toggle()
 
-                status = "Left hand: fully extend all fingers for Alt+Tab"
+                status = "Left fist: hold to choose a window | Open hand: select"
                 status_color = (255, 255, 255)
 
                 cv2.putText(
@@ -826,6 +841,8 @@ def main() -> None:
 
                 if keyboard is not None:
                     keyboard.update()
+                if window_switcher is not None:
+                    window_switcher.update()
 
                 key = cv2.waitKey(1) & 0xFF
                 if key == ord("k"):
@@ -842,6 +859,8 @@ def main() -> None:
         release_mouse_buttons(mouse_state)
         if keyboard is not None:
             keyboard.close()
+        if window_switcher is not None:
+            window_switcher.destroy()
         camera.release()
         cv2.destroyAllWindows()
 
