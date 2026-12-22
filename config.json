@@ -11,21 +11,6 @@
   "detection": {
     "model_complexity": 0,
     "min_detection_confidence": 0.65,
-    "min_tracking_confidence": 0.65,
-    "stable_frames": 4,
-    "missing_frames_to_reset": 8
-  },
-  "gestures": {
-    "fist": {
-      "enabled": true,
-      "curl_ratio": 0.88,
-      "sensitivity": 2.2,
-      "smoothing": 0.25
-    }
-  },
-  "snap": {
-    "enabled": true,
-    "edge_margin": 55,
-    "preview": true
+    "min_tracking_confidence": 0.65
   }
 }
