@@ -336,14 +336,14 @@ class VirtualKeyboard:
 
         # Scale the layout to the current display resolution.
         self.KEY_GAP = max(6, round(self.width * 0.008))
-        self.KEY_HEIGHT = max(64, round(self.height * 0.135))
+        self.KEY_HEIGHT = max(58, round(self.height * 0.105))
         horizontal_margin = round(self.width * 0.025)
         self.KEY_WIDTH = max(
             42,
             (self.width - 2 * horizontal_margin - 11 * self.KEY_GAP) // 12,
         )
         self.key_width = self.KEY_WIDTH
-        self.key_font_size = max(19, round(self.height * 0.032))
+        self.key_font_size = max(17, round(self.height * 0.027))
         self.title_font_size = max(11, round(self.height * 0.017))
         self.visible = False
         self.language = "EN"
@@ -369,6 +369,24 @@ class VirtualKeyboard:
         self.key_items = {}
 
         self.root = tk.Tk()
+        # Tk and Win32 must use the same coordinate system (important with
+        # Windows display scaling such as 125% or 150%).
+        self.width = self.root.winfo_screenwidth()
+        self.height = self.root.winfo_screenheight()
+        self.screen_width = self.width
+        self.screen_height = self.height
+        self.x = 0
+        self.y = 0
+        self.KEY_GAP = max(6, round(self.width * 0.006))
+        self.KEY_HEIGHT = max(58, round(self.height * 0.105))
+        horizontal_margin = round(self.width * 0.025)
+        self.KEY_WIDTH = max(
+            38,
+            (self.width - 2 * horizontal_margin - 11 * self.KEY_GAP) // 12,
+        )
+        self.key_width = self.KEY_WIDTH
+        self.key_font_size = max(17, round(self.height * 0.027))
+        self.title_font_size = max(10, round(self.height * 0.014))
         self.root.withdraw()
         self.root.overrideredirect(True)
         self.root.configure(bg=self.WINDOW_COLOR)
@@ -491,6 +509,18 @@ class VirtualKeyboard:
         except (OSError, subprocess.SubprocessError, json.JSONDecodeError, TypeError):
             pass
 
+        # Notepad is available on standard Windows installations even when
+        # Start menu enumeration omits it.
+        windows_dir = Path(os.environ.get("WINDIR", r"C:\\Windows"))
+        notepad_path = windows_dir / "System32" / "notepad.exe"
+        if notepad_path.is_file():
+            found.setdefault("блокнот", {
+                "name": "Блокнот", "target": str(notepad_path), "kind": "executable",
+                "aliases": ("notepad", "блокнот"),
+            })
+        for app in found.values():
+            if app["name"].casefold() in ("notepad", "блокнот"):
+                app["aliases"] = ("notepad", "блокнот")
         self.apps = sorted(found.values(), key=lambda item: item["name"].casefold())
         self.apps_page = min(self.apps_page, max(0, (len(self.apps) - 1) // self.apps_per_page))
 
@@ -514,7 +544,11 @@ class VirtualKeyboard:
         query = self.search_query.casefold().strip()
         if not query:
             return self.apps
-        return [app for app in self.apps if query in app["name"].casefold()]
+        return [
+            app for app in self.apps
+            if query in app["name"].casefold()
+            or any(query in alias for alias in app.get("aliases", ()))
+        ]
 
     def _read_windows_stats(self) -> dict:
         """Read basic system statistics using Windows and Python standard APIs."""
@@ -583,7 +617,7 @@ class VirtualKeyboard:
 
         tab_y = round(self.height * 0.055)
         tab_h = max(34, round(self.height * 0.065))
-        tab_w = max(170, round(self.width * 0.15))
+        tab_w = max(190, round(self.width * 0.21))
         tab_gap = max(10, round(self.width * 0.012))
         tab_x = round(self.width * 0.025)
 
@@ -777,15 +811,35 @@ class VirtualKeyboard:
                 fill=fill, stipple="gray50" if right_hovered else "",
                 outline=outline, width=3 if left_hovered else 1,
             )
-            is_app_card = self.view == "apps" and key["action"][0] == "launch_app"
-            text = self.canvas.create_text(
+            action_kind = key["action"][0]
+            is_app_card = self.view == "apps" and action_kind == "launch_app"
+            is_tab = action_kind == "tab"
+            is_navigation = action_kind == "apps_page"
+            is_search = action_kind == "search"
+            if is_app_card:
+                font_size = max(11, min(17, round(self.key_font_size * 0.48)))
+            elif is_tab:
+                font_size = max(12, min(20, round(self.key_font_size * 0.62)))
+            elif is_navigation:
+                font_size = max(11, min(17, round(self.key_font_size * 0.52)))
+            elif is_search:
+                font_size = max(12, min(20, round(self.key_font_size * 0.62)))
+            elif self.view == "stats":
+                font_size = max(12, min(19, round(self.key_font_size * 0.62)))
+            else:
+                font_size = self.key_font_size
+            label = key["label"]
+            if is_app_card:
+                chars_per_line = max(8, int((key["x2"] - key["x1"] - 24) / (font_size * 0.55)))
+                label = textwrap.fill(label, width=chars_per_line)
+            self.canvas.create_text(
                 (key["x1"] + key["x2"]) // 2,
                 (key["y1"] + key["y2"]) // 2,
-                text=textwrap.fill(key["label"], width=max(8, int((key["x2"] - key["x1"] - 24) / max(8, self.key_font_size * 0.48)))) if is_app_card else key["label"],
+                text=label,
                 fill="#f3f6fa",
                 width=max(40, key["x2"] - key["x1"] - 24),
                 justify="center",
-                font=("Segoe UI", max(11, min(19, round(self.key_font_size * 0.52))) if is_app_card else (max(12, self.title_font_size + 1) if self.view == "stats" else self.key_font_size), "bold"),
+                font=("Segoe UI", font_size, "bold"),
             )
             self.key_items[index] = (rect, text)
 
@@ -1017,6 +1071,11 @@ class VirtualKeyboard:
 
 
 def main() -> None:
+    # Make Win32 cursor coordinates physical-pixel based, matching Tk's screen.
+    try:
+        ctypes.windll.user32.SetProcessDPIAware()
+    except (AttributeError, OSError):
+        pass
     try:
         config = load_config()
     except (OSError, json.JSONDecodeError) as error:
