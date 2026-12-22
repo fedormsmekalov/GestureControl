@@ -340,6 +340,8 @@ class VirtualKeyboard:
         self.visible = False
         self.language = "EN"
         self.shift = False
+        self.caps_lock = False
+        self.keyboard_mode = "letters"  # letters, numbers, symbols
         self.hovered_key = None
         self.left_hovered_key = None
         self.flash_tokens = {}
@@ -430,56 +432,69 @@ class VirtualKeyboard:
         return (self.width - total_width) // 2
 
     def _build_keys(self) -> None:
+        """Build phone-style letter, number and symbol layouts."""
         self.keys = []
         kw = self.key_width
         gap = self.KEY_GAP
         row_y = (
-            round(self.height * 0.17),
-            round(self.height * 0.36),
-            round(self.height * 0.55),
+            round(self.height * 0.15),
+            round(self.height * 0.34),
+            round(self.height * 0.53),
         )
 
-        # Full alphabet rows. Russian includes all 33 letters, including ё.
-        rows = {
-            "EN": ("qwertyuiop", "asdfghjkl", "zxcvbnm"),
-            "RU": ("ёйцукенгшщзхъ", "фывапролджэ", "ячсмитьбю"),
-        }
-        active_rows = rows[self.language]
+        def add_row(items, y, centered=True):
+            widths = [item[2] if len(item) > 2 else kw for item in items]
+            total = sum(widths) + gap * (len(items) - 1)
+            x = self._center_start(total) if centered else round(self.width * 0.025)
+            for item, width in zip(items, widths):
+                label, action = item[0], item[1]
+                x = self._add_key(label, action, x, y, width)
 
-        for row_index, chars in enumerate(active_rows):
-            y = row_y[row_index]
-            if row_index == 2:
-                shift_width = round(kw * 1.1)
-                backspace_width = round(kw * 1.1)
-                row_width = (
-                    shift_width + len(chars) * kw + backspace_width
-                    + (len(chars) + 1) * gap
-                )
-                x = self._center_start(row_width)
-                x = self._add_key("SHIFT", ("shift",), x, y, shift_width)
-            else:
-                row_width = len(chars) * kw + (len(chars) - 1) * gap
-                x = self._center_start(row_width)
+        if self.keyboard_mode == "letters":
+            rows = {
+                "EN": ("qwertyuiop", "asdfghjkl", "zxcvbnm"),
+                "RU": ("ёйцукенгшщзхъ", "фывапролджэ", "ячсмитьбю"),
+            }
+            chars_rows = rows[self.language]
+            for row_index, chars in enumerate(chars_rows):
+                items = []
+                if row_index == 2:
+                    items.append(("⇧", ("shift",), round(kw * 1.25)))
+                for char in chars:
+                    upper = self.shift or self.caps_lock
+                    label = char.upper() if upper else char
+                    items.append((label, ("char", char), kw))
+                if row_index == 2:
+                    items.append(("⌫", ("backspace",), round(kw * 1.25)))
+                add_row(items, row_y[row_index])
+        elif self.keyboard_mode == "numbers":
+            rows = (
+                ("1234567890", row_y[0]),
+                ("@#$%&-*+()", row_y[1]),
+                ("'\":;!?/", row_y[2]),
+            )
+            for chars, y in rows:
+                add_row([(char, ("char", char), kw) for char in chars], y)
+        else:
+            rows = (
+                ("~`|•√π÷×¶∆", row_y[0]),
+                ("£¢€¥^°={}\\", row_y[1]),
+                ("%©®™✓[]<>", row_y[2]),
+            )
+            for chars, y in rows:
+                add_row([(char, ("char", char), kw) for char in chars], y)
 
-            for char in chars:
-                label = char.upper() if self.shift else char
-                x = self._add_key(label, ("char", char), x, y, kw)
-
-            if row_index == 2:
-                self._add_key("⌫", ("backspace",), x, y, backspace_width)
-
-        bottom = [
-            ("RU" if self.language == "RU" else "EN", ("language",), round(kw * 1.0)),
-            (",", ("char", ","), round(kw * 0.65)),
-            (".", ("char", "."), round(kw * 0.65)),
-            ("SPACE", ("char", " "), round(kw * 4.0)),
-            ("ENTER", ("enter",), round(kw * 1.3)),
-        ]
-        bottom_width = sum(item[2] for item in bottom) + gap * (len(bottom) - 1)
-        x = self._center_start(bottom_width)
         bottom_y = round(self.height * 0.77)
-        for label, action, width in bottom:
-            x = self._add_key(label, action, x, bottom_y, width)
+        mode_label = "?123" if self.keyboard_mode == "letters" else ("ABC" if self.keyboard_mode == "symbols" else "=\\<")
+        bottom = [
+            (mode_label, ("mode",), round(kw * 1.15)),
+            ("🌐" if self.language == "EN" else "РУ", ("language",), round(kw * 1.0)),
+            (",", ("char", ","), round(kw * 0.65)),
+            ("SPACE", ("char", " "), round(kw * 4.0)),
+            (".", ("char", "."), round(kw * 0.65)),
+            ("↵", ("enter",), round(kw * 1.15)),
+        ]
+        add_row(bottom, bottom_y)
 
     def _draw(self) -> None:
         self.canvas.delete("all")
@@ -615,8 +630,11 @@ class VirtualKeyboard:
         self._flash_key(index)
 
         if kind == "char":
-            character = action[1].upper() if self.shift else action[1]
+            character = action[1]
+            if self.shift or self.caps_lock:
+                character = character.upper()
             success = send_keyboard_input(key=character)
+            # Shift behaves like a phone keyboard: one-shot capitalization.
             if self.shift:
                 self.shift = False
                 self._draw()
@@ -627,6 +645,16 @@ class VirtualKeyboard:
             return send_keyboard_input(virtual_key=VK_RETURN)
         if kind == "shift":
             self.shift = not self.shift
+            self._draw()
+            return True
+        if kind == "mode":
+            if self.keyboard_mode == "letters":
+                self.keyboard_mode = "numbers"
+            elif self.keyboard_mode == "numbers":
+                self.keyboard_mode = "symbols"
+            else:
+                self.keyboard_mode = "letters"
+            self.shift = False
             self._draw()
             return True
         if kind == "language":
