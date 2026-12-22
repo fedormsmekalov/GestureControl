@@ -228,8 +228,6 @@ KEYEVENTF_UNICODE = 0x0004
 INPUT_KEYBOARD = 1
 VK_BACK = 0x08
 VK_RETURN = 0x0D
-VK_MENU = 0x12
-VK_TAB = 0x09
 
 
 class KEYBDINPUT(ctypes.Structure):
@@ -303,28 +301,6 @@ def send_keyboard_input(key: str = "", virtual_key: int | None = None) -> bool:
     user32.SendInput.restype = ctypes.c_uint
     return user32.SendInput(2, events, ctypes.sizeof(INPUT)) == 2
 
-
-def send_alt_tab() -> bool:
-    """Send one complete Alt+Tab shortcut to Windows."""
-    user32 = ctypes.windll.user32
-    events = (INPUT * 4)()
-    sequence = (
-        (VK_MENU, 0),
-        (VK_TAB, 0),
-        (VK_TAB, KEYEVENTF_KEYUP),
-        (VK_MENU, KEYEVENTF_KEYUP),
-    )
-    for index, (virtual_key, flags) in enumerate(sequence):
-        events[index].type = INPUT_KEYBOARD
-        events[index].union.ki = KEYBDINPUT(virtual_key, 0, flags, 0, 0)
-
-    user32.SendInput.argtypes = [
-        ctypes.c_uint,
-        ctypes.POINTER(INPUT),
-        ctypes.c_int,
-    ]
-    user32.SendInput.restype = ctypes.c_uint
-    return user32.SendInput(4, events, ctypes.sizeof(INPUT)) == 4
 
 
 class VirtualKeyboard:
