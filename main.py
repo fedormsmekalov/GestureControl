@@ -461,6 +461,7 @@ class VirtualKeyboard:
             Path(os.environ.get("APPDATA", "")) / "Microsoft/Windows/Start Menu/Programs",
             Path(os.environ.get("PROGRAMDATA", "")) / "Microsoft/Windows/Start Menu/Programs",
         ]
+        shortcut_targets = {}
         for folder in start_menu_dirs:
             if not folder.is_dir():
                 continue
@@ -468,9 +469,45 @@ class VirtualKeyboard:
                 for shortcut in folder.rglob("*.lnk"):
                     name = shortcut.stem.strip()
                     if name:
-                        found.setdefault(name.casefold(), {"name": name, "target": str(shortcut), "kind": "shortcut"})
+                        found.setdefault(name.casefold(), {
+                            "name": name, "target": str(shortcut),
+                            "target_path": "", "kind": "shortcut",
+                        })
             except OSError:
                 pass
+
+        # Resolve .lnk targets in one built-in Windows Script Host pass.
+        try:
+            resolve_command = (
+                "$ws = New-Object -ComObject WScript.Shell; "
+                "$roots = @($env:APPDATA + '\\Microsoft\\Windows\\Start Menu\\Programs', "
+                "$env:ProgramData + '\\Microsoft\\Windows\\Start Menu\\Programs'); "
+                "$items = @(); foreach ($root in $roots) { "
+                "if (Test-Path -LiteralPath $root) { "
+                "Get-ChildItem -LiteralPath $root -Filter '*.lnk' -File -Recurse -ErrorAction SilentlyContinue | "
+                "ForEach-Object { $link = $ws.CreateShortcut($_.FullName); "
+                "$items += [pscustomobject]@{ Shortcut=$_.FullName; Target=$link.TargetPath } } } }; "
+                "ConvertTo-Json -InputObject $items -Compress"
+            )
+            resolved = subprocess.run(
+                ["powershell", "-NoProfile", "-Command", resolve_command],
+                capture_output=True, text=True, timeout=15,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                encoding="utf-8", errors="replace",
+            )
+            if resolved.returncode == 0 and resolved.stdout.strip():
+                entries = json.loads(resolved.stdout)
+                if isinstance(entries, dict):
+                    entries = [entries]
+                targets_by_shortcut = {
+                    str(entry.get("Shortcut", "")).casefold(): str(entry.get("Target", "")).strip()
+                    for entry in entries
+                }
+                for app in found.values():
+                    if app.get("kind") == "shortcut":
+                        app["target_path"] = targets_by_shortcut.get(app["target"].casefold(), "")
+        except (OSError, subprocess.SubprocessError, json.JSONDecodeError, TypeError):
+            pass
 
         # Packaged/UWP apps are also listed by Windows Start.
         try:
@@ -572,11 +609,17 @@ class VirtualKeyboard:
         target = str(app.get("target", "")).casefold().replace("/", "\\").strip()
         target_base = target.rsplit("\\", 1)[-1]
         target_stem = target_base.rsplit(".", 1)[0]
+        resolved_target = str(app.get("target_path", "")).casefold().replace("/", "\\").strip()
+        resolved_base = resolved_target.rsplit("\\", 1)[-1]
+        resolved_stem = resolved_base.rsplit(".", 1)[0]
         candidates = {
             self._usage_normalize(name),
             self._usage_normalize(target),
             self._usage_normalize(target_base),
             self._usage_normalize(target_stem),
+            self._usage_normalize(resolved_target),
+            self._usage_normalize(resolved_base),
+            self._usage_normalize(resolved_stem),
         }
         if app.get("kind") == "shortcut":
             shortcut = Path(target)
@@ -617,11 +660,13 @@ class VirtualKeyboard:
                     if query in app["name"].casefold()
                     or any(query in alias for alias in app.get("aliases", ()))]
         if self.app_sort_mode == "usage":
+            usage = {id(app): self._app_usage_stats(app) for app in apps}
             return sorted(
                 apps,
                 key=lambda app: (
-                    -self._app_usage_stats(app)[0],
-                    -self._app_usage_stats(app)[1],
+                    -usage[id(app)][0],
+                    -usage[id(app)][1],
+                    -usage[id(app)][2],
                     app["name"].casefold(),
                 ),
             )
