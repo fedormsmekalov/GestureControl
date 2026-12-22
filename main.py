@@ -844,7 +844,7 @@ class VirtualKeyboard:
                 if self.app_sort_mode == "usage" and len(lines) < max_lines:
                     count = key.get("usage_count", 0)
                     lines.append(f"{count} запусков")
-                label = "\\n".join(lines)
+                label = "\n".join(lines)
             text = self.canvas.create_text(
                 (key["x1"] + key["x2"]) // 2,
                 (key["y1"] + key["y2"]) // 2,
