@@ -745,12 +745,12 @@ def main() -> None:
                         handedness = results.multi_handedness[hand_index].classification[0].label
                         if handedness == "Left":
                             left_hand_present = True
-                            # A stable left fist opens the 2D window picker.
-                            fist_event = left_fist_gesture.update(hand_landmarks)
-                            if window_switcher is not None and window_switcher.visible:
-                                if left_fist_gesture.closed:
-                                    window_switcher.update_selection(hand_landmarks)
-                            elif keyboard is not None and keyboard.visible:
+                            # The virtual keyboard has priority: the left fist
+                            # cannot open or operate the window picker while it is visible.
+                            if keyboard is not None and keyboard.visible:
+                                left_fist_gesture.reset()
+                                if window_switcher is not None and window_switcher.visible:
+                                    window_switcher.cancel()
                                 update_mouse_controls(
                                     hand_landmarks,
                                     screen_width,
@@ -761,6 +761,11 @@ def main() -> None:
                                     keyboard_only=True,
                                     pointer_id="left",
                                 )
+                            else:
+                                fist_event = left_fist_gesture.update(hand_landmarks)
+                                if window_switcher is not None and window_switcher.visible:
+                                    if left_fist_gesture.closed:
+                                        window_switcher.update_selection(hand_landmarks)
                         elif handedness == "Right":
                             # Cursor, clicks, keyboard toggle and finger snap use the right hand.
                             right_hand_present = True
@@ -789,7 +794,7 @@ def main() -> None:
                         # Losing tracking must never accidentally confirm a window.
                         window_switcher.cancel()
 
-                if window_switcher is not None:
+                if window_switcher is not None and not (keyboard is not None and keyboard.visible):
                     if fist_event == "closed" and not window_switcher.visible:
                         if window_switcher.open():
                             print("Выбор окна открыт.")
