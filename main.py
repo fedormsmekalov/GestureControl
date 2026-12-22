@@ -643,12 +643,8 @@ class VirtualKeyboard:
             )
             if matched:
                 score = (record["runs"], record["focus_ms"], record["focus_count"])
-                if record["is_shortcut"] and record["runs"] > 0:
-                    score = (score[0] + 1000000, score[1], score[2])
                 if score > best:
                     best = score
-        if best[0] >= 1000000:
-            return (best[0] - 1000000, best[1], best[2])
         return best
 
     def _filtered_apps(self):
