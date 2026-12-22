@@ -286,6 +286,8 @@ class VirtualKeyboard:
         self.shift = False
         self.hovered_key = None
         self.left_hovered_key = None
+        self.flash_tokens = {}
+        self.flash_counter = 0
         self.pointer_items = {}
         self.pointer_positions = {}
         self.keys = []
@@ -443,7 +445,7 @@ class VirtualKeyboard:
         for index, key in enumerate(self.keys):
             right_hovered = index == self.hovered_key
             left_hovered = index == self.left_hovered_key
-            fill = "#e2e8f0" if right_hovered else "#29384a"
+            fill = "#35d05b" if index in self.flash_tokens else ("#e2e8f0" if right_hovered else "#29384a")
             outline = "#ffffff" if left_hovered else "#536477"
             rect = self.canvas.create_rectangle(
                 key["x1"], key["y1"], key["x2"], key["y2"],
@@ -458,11 +460,13 @@ class VirtualKeyboard:
             )
             self.key_items[index] = (rect, text)
 
-        for pointer_id, (px, py) in self.pointer_positions.items():
-            color = "#ffcf5a" if pointer_id == "left" else "#70d6ff"
-            self.pointer_items[pointer_id] = self.canvas.create_oval(
+        # Only the left-hand virtual pointer is drawn on the keyboard.
+        # The right hand controls the native Windows cursor; hide its blue dot.
+        if "left" in self.pointer_positions:
+            px, py = self.pointer_positions["left"]
+            self.pointer_items["left"] = self.canvas.create_oval(
                 px - 8, py - 8, px + 8, py + 8,
-                fill=color, outline="white", width=2,
+                fill="#ffcf5a", outline="white", width=2,
             )
 
     def _key_index_at(self, screen_x: int, screen_y: int):
@@ -512,11 +516,38 @@ class VirtualKeyboard:
             left_hovered = index == self.left_hovered_key
             self.canvas.itemconfigure(
                 rect,
-                fill="#e2e8f0" if right_hovered else "#29384a",
-                stipple="gray50" if right_hovered else "",
+                fill="#35d05b" if index in self.flash_tokens else ("#e2e8f0" if right_hovered else "#29384a"),
+                stipple="gray50" if right_hovered and index not in self.flash_tokens else "",
                 outline="#ffffff" if left_hovered else "#536477",
                 width=3 if left_hovered else 1,
             )
+
+    def _flash_key(self, index: int) -> None:
+        """Briefly flash an activated key green."""
+        self.flash_counter += 1
+        token = self.flash_counter
+        self.flash_tokens[index] = token
+        if index in self.key_items:
+            rect, _ = self.key_items[index]
+            self.canvas.itemconfigure(rect, fill="#35d05b", stipple="")
+
+        def clear_flash():
+            if self.flash_tokens.get(index) != token:
+                return
+            self.flash_tokens.pop(index, None)
+            if index in self.key_items:
+                rect, _ = self.key_items[index]
+                right_hovered = index == self.hovered_key
+                left_hovered = index == self.left_hovered_key
+                self.canvas.itemconfigure(
+                    rect,
+                    fill="#e2e8f0" if right_hovered else "#29384a",
+                    stipple="gray50" if right_hovered else "",
+                    outline="#ffffff" if left_hovered else "#536477",
+                    width=3 if left_hovered else 1,
+                )
+
+        self.root.after(180, clear_flash)
 
     def activate_at(self, screen_x: int, screen_y: int, pointer_id: str = "right") -> bool:
         index = self._key_index_at(screen_x, screen_y)
@@ -525,6 +556,7 @@ class VirtualKeyboard:
 
         action = self.keys[index]["action"]
         kind = action[0]
+        self._flash_key(index)
 
         if kind == "char":
             character = action[1].upper() if self.shift else action[1]
