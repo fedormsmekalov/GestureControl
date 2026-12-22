@@ -516,80 +516,98 @@ class VirtualKeyboard:
             print(f"Не удалось запустить {app['name']}: {error}")
             return False
 
-    def _read_windows_app_usage(self) -> dict:
-        """Read Windows Explorer UserAssist launch counters, keyed by path/name."""
-        counts = {}
+    def _read_windows_app_usage(self) -> list:
+        """Read per-user Windows UserAssist execution statistics."""
+        records = []
         base = r"Software\Microsoft\Windows\CurrentVersion\Explorer\UserAssist"
+        relevant_guids = {
+            "{cebff5cd-ace2-4f4f-9178-9926f41749ea}",
+            "{f4e57c4b-2036-45f0-a9ab-443bcfe33d9f}",
+        }
         try:
             with winreg.OpenKey(winreg.HKEY_CURRENT_USER, base) as root:
-                subkey_count = winreg.QueryInfoKey(root)[0]
-                for index in range(subkey_count):
+                for index in range(winreg.QueryInfoKey(root)[0]):
                     try:
                         guid = winreg.EnumKey(root, index)
+                        if guid.casefold() not in relevant_guids:
+                            continue
                         count_path = base + "\\" + guid + r"\Count"
                         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, count_path) as key:
-                            value_count = winreg.QueryInfoKey(key)[1]
-                            for value_index in range(value_count):
+                            for value_index in range(winreg.QueryInfoKey(key)[1]):
                                 try:
                                     encoded, data, kind = winreg.EnumValue(key, value_index)
-                                    if kind != winreg.REG_BINARY or not isinstance(data, bytes) or len(data) < 8:
+                                    if kind != winreg.REG_BINARY or not isinstance(data, bytes) or len(data) < 16:
                                         continue
-
-                                    decoded = codecs.decode(encoded, "rot_13").casefold().replace("/", "\\")
-                                    # UserAssist entries commonly start with one of
-                                    # these labels; remove it before comparing paths.
-                                    for prefix in ("ueme_runpath:", "ueme_runpidl:"):
-                                        if decoded.startswith(prefix):
-                                            decoded = decoded[len(prefix):]
-                                            break
-
-                                    # On modern Windows the DWORD at offset 4
-                                    # is the run counter; the legacy +5 adjustment
-                                    # must not be applied to the Vista+/Win10 layout.
-                                    run_count = struct.unpack_from("<I", data, 4)[0]
-                                    if not run_count:
+                                    decoded = codecs.decode(encoded, "rot_13").casefold().replace("/", "\\").strip()
+                                    if decoded.startswith("ueme_runpath:"):
+                                        decoded = decoded[len("ueme_runpath:"):]
+                                    elif decoded.startswith("ueme_runpidl:"):
+                                        decoded = decoded[len("ueme_runpidl:"):]
+                                    else:
                                         continue
-
-                                    normalized = decoded.strip().strip('"')
-                                    basename = normalized.rsplit("\\", 1)[-1]
-                                    stem = basename.rsplit(".", 1)[0]
-                                    for token in (normalized, basename, stem):
-                                        if token:
-                                            counts[token] = max(counts.get(token, 0), run_count)
+                                    if not decoded or decoded.startswith("ueme_"):
+                                        continue
+                                    records.append({
+                                        "path": decoded.strip('"'),
+                                        "runs": struct.unpack_from("<I", data, 4)[0],
+                                        "focus_count": struct.unpack_from("<I", data, 8)[0],
+                                        "focus_ms": struct.unpack_from("<I", data, 12)[0],
+                                        "is_shortcut": guid.casefold() == "{f4e57c4b-2036-45f0-a9ab-443bcfe33d9f}",
+                                    })
                                 except (OSError, ValueError, TypeError, struct.error):
                                     continue
                     except OSError:
                         continue
         except OSError:
             pass
-        return counts
+        return records
 
-    def _app_usage_count(self, app: dict) -> int:
-        """Match a Start-menu entry to its UserAssist path or application ID."""
+    @staticmethod
+    def _usage_normalize(value: str) -> str:
+        return "".join(ch for ch in str(value).casefold() if ch.isalnum())
+
+    def _app_usage_stats(self, app: dict) -> tuple:
+        """Match Start-menu apps to UserAssist records and return usage metrics."""
         name = str(app.get("name", "")).casefold().strip()
         target = str(app.get("target", "")).casefold().replace("/", "\\").strip()
-        basename = target.rsplit("\\", 1)[-1]
-        stem = basename.rsplit(".", 1)[0]
-        candidates = [name, target, basename, stem]
-
-        # A shortcut is itself often the item recorded by Explorer. Match its
-        # complete .lnk path and filename, not just the display name.
+        target_base = target.rsplit("\\", 1)[-1]
+        target_stem = target_base.rsplit(".", 1)[0]
+        candidates = {
+            self._usage_normalize(name),
+            self._usage_normalize(target),
+            self._usage_normalize(target_base),
+            self._usage_normalize(target_stem),
+        }
         if app.get("kind") == "shortcut":
-            shortcut_name = Path(target).stem.casefold()
-            candidates.extend((shortcut_name, Path(target).name.casefold()))
+            shortcut = Path(target)
+            candidates.add(self._usage_normalize(shortcut.name))
+            candidates.add(self._usage_normalize(shortcut.stem))
+        candidates.discard("")
 
-        for candidate in candidates:
-            if candidate and candidate in self._usage_counts:
-                return self._usage_counts[candidate]
-
-        # Packaged apps may be recorded with a longer package/AUMID path.
-        for key, count in self._usage_counts.items():
-            if len(key) > 8 and (
-                (target and (key in target or target in key))
-                or (name and (key.endswith("\\" + name) or key == name))
-            ):
-                return count
-        return 0
+        best = (0, 0, 0)
+        for record in self._usage_counts:
+            path = record["path"]
+            path_base = path.replace("/", "\\").rsplit("\\", 1)[-1]
+            path_stem = path_base.rsplit(".", 1)[0]
+            path_norm = self._usage_normalize(path)
+            base_norm = self._usage_normalize(path_base)
+            stem_norm = self._usage_normalize(path_stem)
+            matched = (
+                path_norm in candidates
+                or base_norm in candidates
+                or stem_norm in candidates
+                or any(candidate and (path_norm.endswith(candidate) or candidate in path_norm)
+                       for candidate in candidates if len(candidate) >= 5)
+            )
+            if matched:
+                score = (record["runs"], record["focus_ms"], record["focus_count"])
+                if record["is_shortcut"]:
+                    score = (score[0] + 1000000, score[1], score[2])
+                if score > best:
+                    best = score
+        if best[0] >= 1000000:
+            return (best[0] - 1000000, best[1], best[2])
+        return best
 
     def _filtered_apps(self):
         query = self.search_query.casefold().strip()
@@ -599,7 +617,14 @@ class VirtualKeyboard:
                     if query in app["name"].casefold()
                     or any(query in alias for alias in app.get("aliases", ()))]
         if self.app_sort_mode == "usage":
-            return sorted(apps, key=lambda app: (-self._app_usage_count(app), app["name"].casefold()))
+            return sorted(
+                apps,
+                key=lambda app: (
+                    -self._app_usage_stats(app)[0],
+                    -self._app_usage_stats(app)[1],
+                    app["name"].casefold(),
+                ),
+            )
         return sorted(apps, key=lambda app: app["name"].casefold())
 
     def _build_keys(self) -> None:
@@ -637,8 +662,10 @@ class VirtualKeyboard:
             margin = round(self.width * 0.045)
             card_gap_x = max(10, round(self.width * 0.018))
             card_gap_y = max(8, round(self.height * 0.018))
-            card_w = (self.width - 2 * margin - (columns - 1) * card_gap_x) // columns
-            card_h = (bottom - top - (rows - 1) * card_gap_y) // rows
+            slot_w = (self.width - 2 * margin - (columns - 1) * card_gap_x) // columns
+            slot_h = (bottom - top - (rows - 1) * card_gap_y) // rows
+            card_w = round(slot_w * 0.88)
+            card_h = round(slot_h * 0.84)
             page_count = max(1, (len(filtered_apps) + self.apps_per_page - 1) // self.apps_per_page)
             self.apps_page = min(self.apps_page, page_count - 1)
             start = self.apps_page * self.apps_per_page
@@ -659,10 +686,14 @@ class VirtualKeyboard:
                 })
             for i, app in enumerate(page_apps):
                 row, col = divmod(i, columns)
-                x1 = margin + col * (card_w + card_gap_x)
-                y1 = top + row * (card_h + card_gap_y)
+                slot_x = margin + col * (slot_w + card_gap_x)
+                slot_y = top + row * (slot_h + card_gap_y)
+                x1 = slot_x + (slot_w - card_w) // 2
+                y1 = slot_y + (slot_h - card_h) // 2
+                usage_count = self._app_usage_stats(app)[0]
                 self.keys.append({
                     "label": app["name"], "action": ("launch_app", self.apps.index(app)),
+                    "usage_count": usage_count,
                     "x1": x1, "y1": y1, "x2": x1 + card_w, "y2": y1 + card_h,
                 })
             nav_y = round(self.height * 0.88)
@@ -794,7 +825,7 @@ class VirtualKeyboard:
             is_navigation = action_kind == "apps_page"
             is_search = action_kind == "search"
             if is_app_card:
-                font_size = max(10, min(16, round(self.key_font_size * 0.42)))
+                font_size = max(9, min(14, round(self.key_font_size * 0.36)))
             elif is_tab or is_search:
                 font_size = max(11, min(18, round(self.key_font_size * 0.56)))
             elif is_navigation:
@@ -803,8 +834,17 @@ class VirtualKeyboard:
                 font_size = self.key_font_size
             label = key["label"]
             if is_app_card:
-                chars_per_line = max(7, int((key["x2"] - key["x1"] - 20) / max(7, font_size * 0.55)))
-                label = textwrap.fill(label, width=chars_per_line)
+                available_width = max(36, key["x2"] - key["x1"] - 22)
+                chars_per_line = max(7, int(available_width / max(6, font_size * 0.53)))
+                lines = textwrap.wrap(label, width=chars_per_line, break_long_words=True)
+                max_lines = max(2, int((key["y2"] - key["y1"] - 18) / (font_size * 1.35)))
+                if len(lines) > max_lines:
+                    lines = lines[:max_lines]
+                    lines[-1] = lines[-1][:max(1, chars_per_line - 1)] + "…"
+                if self.app_sort_mode == "usage" and len(lines) < max_lines:
+                    count = key.get("usage_count", 0)
+                    lines.append(f"{count} запусков")
+                label = "\\n".join(lines)
             text = self.canvas.create_text(
                 (key["x1"] + key["x2"]) // 2,
                 (key["y1"] + key["y2"]) // 2,
