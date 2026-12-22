@@ -53,7 +53,7 @@ MOUSEEVENTF_RIGHTUP = 0x0010
 
 def update_mouse_controls(hand_landmarks, screen_width: int, screen_height: int,
                           mouse_state: dict, cursor_state: dict,
-                          keyboard: "VirtualKeyboard | None" = None) -> None:
+                          keyboard: "VirtualKeyboard | None" = None, keyboard_only: bool = False, pointer_id: str = "right") -> None:
     """Move the cursor and process pinches as mouse or virtual-keyboard input."""
     points = hand_landmarks.landmark
     thumb = points[4]
@@ -89,18 +89,16 @@ def update_mouse_controls(hand_landmarks, screen_width: int, screen_height: int,
     if cursor_state.get("sent_x") is None or cursor_state.get("sent_y") is None:
         cursor_state["sent_x"] = round(cursor_state["x"])
         cursor_state["sent_y"] = round(cursor_state["y"])
-        ctypes.windll.user32.SetCursorPos(
-            cursor_state["sent_x"], cursor_state["sent_y"]
-        )
+        if not keyboard_only:
+            ctypes.windll.user32.SetCursorPos(cursor_state["sent_x"], cursor_state["sent_y"])
     else:
         delta_x = cursor_state["x"] - cursor_state["sent_x"]
         delta_y = cursor_state["y"] - cursor_state["sent_y"]
         if (delta_x * delta_x + delta_y * delta_y) ** 0.5 > movement_threshold:
             cursor_state["sent_x"] = round(cursor_state["x"])
             cursor_state["sent_y"] = round(cursor_state["y"])
-            ctypes.windll.user32.SetCursorPos(
-                cursor_state["sent_x"], cursor_state["sent_y"]
-            )
+            if not keyboard_only:
+                ctypes.windll.user32.SetCursorPos(cursor_state["sent_x"], cursor_state["sent_y"])
 
     cursor_x = cursor_state["sent_x"]
     cursor_y = cursor_state["sent_y"]
@@ -122,7 +120,7 @@ def update_mouse_controls(hand_landmarks, screen_width: int, screen_height: int,
             not mouse_state.get("key_pinch", False)
             and index_distance <= keyboard_press_threshold
         ):
-            if not keyboard.activate_at(cursor_x, cursor_y):
+            if not keyboard.activate_at(cursor_x, cursor_y, pointer_id):
                 key_index = keyboard._key_index_at(cursor_x, cursor_y)
                 if key_index is None:
                     print("Касание зарегистрировано, но курсор находится вне клавиш.")
@@ -137,7 +135,7 @@ def update_mouse_controls(hand_landmarks, screen_width: int, screen_height: int,
         if mouse_state.get("left", False):
             ctypes.windll.user32.mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, 0)
             mouse_state["left"] = False
-        keyboard.update_pointer(cursor_x, cursor_y)
+        keyboard.update_pointer(cursor_x, cursor_y, pointer_id)
     else:
         mouse_state["key_pinch"] = False
         is_left_pressed = mouse_state["left"]
@@ -277,6 +275,7 @@ class VirtualKeyboard:
         self.language = "EN"
         self.shift = False
         self.hovered_key = None
+        self.pointer_items = {}
         self.keys = []
         self.key_items = {}
 
@@ -446,27 +445,26 @@ class VirtualKeyboard:
                 return index
         return None
 
-    def update_pointer(self, screen_x: int, screen_y: int) -> None:
+    def update_pointer(self, screen_x: int, screen_y: int, pointer_id: str = "right") -> None:
         if not self.visible:
             return
+        px, py = screen_x - self.x, screen_y - self.y
+        color = "#ffcf5a" if pointer_id == "left" else "#70d6ff"
+        if pointer_id not in self.pointer_items:
+            self.pointer_items[pointer_id] = self.canvas.create_oval(px-8, py-8, px+8, py+8, fill=color, outline="white", width=2)
+        else:
+            self.canvas.coords(self.pointer_items[pointer_id], px-8, py-8, px+8, py+8)
         next_hovered = self._key_index_at(screen_x, screen_y)
-        if next_hovered == self.hovered_key:
-            return
+        if pointer_id == "right":
+            previous = self.hovered_key
+            self.hovered_key = next_hovered
+            for index in (previous, next_hovered):
+                if index is not None and index in self.key_items:
+                    rect, _ = self.key_items[index]
+                    active = index == self.hovered_key
+                    self.canvas.itemconfigure(rect, fill="#526b88" if active else "#29384a", outline="#9bb6d3" if active else "#536477")
 
-        previous = self.hovered_key
-        self.hovered_key = next_hovered
-        for index in (previous, next_hovered):
-            if index is None or index not in self.key_items:
-                continue
-            rect, _ = self.key_items[index]
-            is_hovered = index == self.hovered_key
-            self.canvas.itemconfigure(
-                rect,
-                fill="#526b88" if is_hovered else "#29384a",
-                outline="#9bb6d3" if is_hovered else "#536477",
-            )
-
-    def activate_at(self, screen_x: int, screen_y: int) -> bool:
+    def activate_at(self, screen_x: int, screen_y: int, pointer_id: str = "right") -> bool:
         index = self._key_index_at(screen_x, screen_y)
         if index is None:
             return False
@@ -614,7 +612,9 @@ def main() -> None:
     smoothed_x = None
     smoothed_y = None
     mouse_state = {"left": False, "right": False}
+    left_keyboard_state = {"left": False, "right": False, "key_pinch": False}
     cursor_state = {"x": None, "y": None}
+    left_cursor_state = {"x": None, "y": None}
     try:
         keyboard = VirtualKeyboard(screen_width, screen_height)
         print("Виртуальная клавиатура инициализирована. Нажмите K в окне камеры для проверки.")
@@ -650,10 +650,12 @@ def main() -> None:
                     for hand_index, hand_landmarks in enumerate(results.multi_hand_landmarks):
                         handedness = results.multi_handedness[hand_index].classification[0].label
                         if handedness == "Left":
-                            # Left hand is reserved exclusively for window dragging.
                             left_hand_present = True
-                            fist_detected = gesture.detect(hand_landmarks)
-                            hand_position = gesture.get_position(hand_landmarks)
+                            if keyboard is not None and keyboard.visible:
+                                update_mouse_controls(hand_landmarks, screen_width, screen_height, left_keyboard_state, left_cursor_state, keyboard, keyboard_only=True, pointer_id="left")
+                            else:
+                                fist_detected = gesture.detect(hand_landmarks)
+                                hand_position = gesture.get_position(hand_landmarks)
                         elif handedness == "Right":
                             # All other gestures (cursor, clicks, keyboard, finger snap)
                             # are handled only by the right hand.
@@ -665,6 +667,8 @@ def main() -> None:
                                 mouse_state,
                                 cursor_state,
                                 keyboard,
+                                keyboard_only=bool(keyboard is not None and keyboard.visible),
+                                pointer_id="right",
                             )
                             snap_detected = snap_gesture.detect(hand_landmarks)
 
@@ -678,6 +682,19 @@ def main() -> None:
                 # A detected finger snap toggles the custom transparent keyboard.
                 if snap_detected and right_hand_present and drag_window is None and keyboard is not None:
                     keyboard.toggle()
+
+                if keyboard is not None and keyboard.visible:
+                    fist_detected = False
+                    if drag_window is not None:
+                        drag_window = None
+                        start_hand_position = None
+                        start_window_position = None
+                        smoothed_x = None
+                        smoothed_y = None
+                        target_title = ""
+                        snap_candidate = None
+                        missing_frames = 0
+                        hand_lost_frames = 0
 
                 if fist_detected:
                     fist_frames += 1
