@@ -263,14 +263,24 @@ class VirtualKeyboard:
 
         self.screen_width = screen_width
         self.screen_height = screen_height
-        self.width = min(self.WINDOW_WIDTH, max(760, screen_width - 20))
-        self.height = min(self.WINDOW_HEIGHT, max(400, screen_height - 40))
-        self.key_width = min(
-            self.KEY_WIDTH,
-            max(48, (self.width - 80 - 12 * self.KEY_GAP) // 13),
+
+        # The keyboard overlay now covers the entire desktop.
+        self.width = screen_width
+        self.height = screen_height
+        self.x = 0
+        self.y = 0
+
+        # Scale the layout to the current display resolution.
+        self.KEY_GAP = max(6, round(self.width * 0.008))
+        self.KEY_HEIGHT = max(54, round(self.height * 0.105))
+        horizontal_margin = round(self.width * 0.035)
+        self.KEY_WIDTH = max(
+            42,
+            (self.width - 2 * horizontal_margin - 12 * self.KEY_GAP) // 13,
         )
-        self.x = (screen_width - self.width) // 2
-        self.y = max(10, screen_height - self.height - 20)
+        self.key_width = self.KEY_WIDTH
+        self.key_font_size = max(16, round(self.height * 0.027))
+        self.title_font_size = max(11, round(self.height * 0.017))
         self.visible = False
         self.language = "EN"
         self.shift = False
@@ -365,7 +375,11 @@ class VirtualKeyboard:
         self.keys = []
         kw = self.key_width
         gap = self.KEY_GAP
-        row_y = (58, 145, 232)
+        row_y = (
+            round(self.height * 0.17),
+            round(self.height * 0.36),
+            round(self.height * 0.55),
+        )
 
         # Full alphabet rows. Russian includes all 33 letters, including ё.
         rows = {
@@ -376,33 +390,38 @@ class VirtualKeyboard:
 
         for row_index, chars in enumerate(active_rows):
             y = row_y[row_index]
-            row_width = len(chars) * kw + (len(chars) - 1) * gap
-            x = self._center_start(row_width)
             if row_index == 2:
-                shift_width = kw + 22
-                backspace_width = kw + 22
-                x = self._center_start(
+                shift_width = round(kw * 1.1)
+                backspace_width = round(kw * 1.1)
+                row_width = (
                     shift_width + len(chars) * kw + backspace_width
                     + (len(chars) + 1) * gap
                 )
+                x = self._center_start(row_width)
                 x = self._add_key("SHIFT", ("shift",), x, y, shift_width)
+            else:
+                row_width = len(chars) * kw + (len(chars) - 1) * gap
+                x = self._center_start(row_width)
+
             for char in chars:
                 label = char.upper() if self.shift else char
                 x = self._add_key(label, ("char", char), x, y, kw)
+
             if row_index == 2:
                 self._add_key("⌫", ("backspace",), x, y, backspace_width)
 
         bottom = [
-            ("RU" if self.language == "RU" else "EN", ("language",), 84),
-            (",", ("char", ","), 62),
-            (".", ("char", "."), 62),
-            ("SPACE", ("char", " "), 390),
-            ("ENTER", ("enter",), 112),
+            ("RU" if self.language == "RU" else "EN", ("language",), round(kw * 1.0)),
+            (",", ("char", ","), round(kw * 0.65)),
+            (".", ("char", "."), round(kw * 0.65)),
+            ("SPACE", ("char", " "), round(kw * 4.0)),
+            ("ENTER", ("enter",), round(kw * 1.3)),
         ]
         bottom_width = sum(item[2] for item in bottom) + gap * (len(bottom) - 1)
         x = self._center_start(bottom_width)
+        bottom_y = round(self.height * 0.77)
         for label, action, width in bottom:
-            x = self._add_key(label, action, x, 326, width)
+            x = self._add_key(label, action, x, bottom_y, width)
 
     def _draw(self) -> None:
         self.canvas.delete("all")
@@ -417,7 +436,7 @@ class VirtualKeyboard:
         title = "GESTURECONTROL  ·  TOUCH TO TYPE"
         self.canvas.create_text(
             18, 22, text=title, anchor="w",
-            fill="#cbd5e1", font=("Segoe UI", 12, "bold"),
+            fill="#cbd5e1", font=("Segoe UI", self.title_font_size, "bold"),
         )
         self._build_keys()
 
@@ -435,7 +454,7 @@ class VirtualKeyboard:
                 (key["x1"] + key["x2"]) // 2,
                 (key["y1"] + key["y2"]) // 2,
                 text=key["label"], fill="#f3f6fa",
-                font=("Segoe UI", 18, "bold"),
+                font=("Segoe UI", self.key_font_size, "bold"),
             )
             self.key_items[index] = (rect, text)
 
