@@ -517,27 +517,44 @@ class VirtualKeyboard:
             return False
 
     def _read_windows_app_usage(self) -> dict:
-        """Read approximate launch counts from Windows Explorer UserAssist."""
+        """Read Windows Explorer UserAssist launch counters, keyed by path/name."""
         counts = {}
-        base = r"Software\Microsoft\Windows\CurrentVersion\Explorer\UserAssist"
+        base = r"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\UserAssist"
         try:
             with winreg.OpenKey(winreg.HKEY_CURRENT_USER, base) as root:
-                for index in range(winreg.QueryInfoKey(root)[0]):
+                subkey_count = winreg.QueryInfoKey(root)[0]
+                for index in range(subkey_count):
                     try:
                         guid = winreg.EnumKey(root, index)
-                        path = base + "\\" + guid + r"\Count"
-                        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, path) as key:
-                            for value_index in range(winreg.QueryInfoKey(key)[1]):
+                        count_path = base + "\\" + guid + r"\\Count"
+                        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, count_path) as key:
+                            value_count = winreg.QueryInfoKey(key)[1]
+                            for value_index in range(value_count):
                                 try:
                                     encoded, data, kind = winreg.EnumValue(key, value_index)
                                     if kind != winreg.REG_BINARY or not isinstance(data, bytes) or len(data) < 8:
                                         continue
-                                    decoded = codecs.decode(encoded, "rot_13").casefold()
-                                    run_count = struct.unpack_from("<I", data, 4)[0]
-                                    if run_count:
-                                        normalized = decoded.replace("/", "\\")
-                                        basename = normalized.rsplit("\\", 1)[-1]
-                                        for token in (decoded, basename, basename.rsplit(".", 1)[0]):
+
+                                    decoded = codecs.decode(encoded, "rot_13").casefold().replace("/", "\\\\")
+                                    # UserAssist entries commonly start with one of
+                                    # these labels; remove it before comparing paths.
+                                    for prefix in ("ueme_runpath:", "ueme_runpidl:"):
+                                        if decoded.startswith(prefix):
+                                            decoded = decoded[len(prefix):]
+                                            break
+
+                                    raw_count = struct.unpack_from("<I", data, 4)[0]
+                                    # Windows adds a five-run bias to UserAssist's
+                                    # stored counter on modern versions.
+                                    run_count = max(0, raw_count - 5)
+                                    if not run_count:
+                                        continue
+
+                                    normalized = decoded.strip().strip('"')
+                                    basename = normalized.rsplit("\\\\", 1)[-1]
+                                    stem = basename.rsplit(".", 1)[0]
+                                    for token in (normalized, basename, stem):
+                                        if token:
                                             counts[token] = max(counts.get(token, 0), run_count)
                                 except (OSError, ValueError, TypeError, struct.error):
                                     continue
@@ -548,15 +565,29 @@ class VirtualKeyboard:
         return counts
 
     def _app_usage_count(self, app: dict) -> int:
-        name = app["name"].casefold()
-        target = str(app.get("target", "")).casefold().replace("/", "\\")
-        candidates = (name, target, target.rsplit("\\", 1)[-1],
-                      target.rsplit("\\", 1)[-1].rsplit(".", 1)[0])
+        """Match a Start-menu entry to its UserAssist path or application ID."""
+        name = str(app.get("name", "")).casefold().strip()
+        target = str(app.get("target", "")).casefold().replace("/", "\\\\").strip()
+        basename = target.rsplit("\\\\", 1)[-1]
+        stem = basename.rsplit(".", 1)[0]
+        candidates = [name, target, basename, stem]
+
+        # A shortcut is itself often the item recorded by Explorer. Match its
+        # complete .lnk path and filename, not just the display name.
+        if app.get("kind") == "shortcut":
+            shortcut_name = Path(target).stem.casefold()
+            candidates.extend((shortcut_name, Path(target).name.casefold()))
+
         for candidate in candidates:
-            if candidate in self._usage_counts:
+            if candidate and candidate in self._usage_counts:
                 return self._usage_counts[candidate]
+
+        # Packaged apps may be recorded with a longer package/AUMID path.
         for key, count in self._usage_counts.items():
-            if len(key) > 5 and (key in target or name in key):
+            if len(key) > 8 and (
+                (target and (key in target or target in key))
+                or (name and (key.endswith("\\\\" + name) or key == name))
+            ):
                 return count
         return 0
 
