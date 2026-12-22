@@ -811,6 +811,7 @@ def main() -> None:
                     keyboard.toggle()
 
                 status = "Left hand: fully extend all fingers for Alt+Tab"
+                status_color = (255, 255, 255)
 
                 cv2.putText(
                     frame,
