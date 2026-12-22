@@ -519,14 +519,14 @@ class VirtualKeyboard:
     def _read_windows_app_usage(self) -> dict:
         """Read Windows Explorer UserAssist launch counters, keyed by path/name."""
         counts = {}
-        base = r"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\UserAssist"
+        base = r"Software\Microsoft\Windows\CurrentVersion\Explorer\UserAssist"
         try:
             with winreg.OpenKey(winreg.HKEY_CURRENT_USER, base) as root:
                 subkey_count = winreg.QueryInfoKey(root)[0]
                 for index in range(subkey_count):
                     try:
                         guid = winreg.EnumKey(root, index)
-                        count_path = base + "\\" + guid + r"\\Count"
+                        count_path = base + "\\" + guid + r"\Count"
                         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, count_path) as key:
                             value_count = winreg.QueryInfoKey(key)[1]
                             for value_index in range(value_count):
@@ -535,7 +535,7 @@ class VirtualKeyboard:
                                     if kind != winreg.REG_BINARY or not isinstance(data, bytes) or len(data) < 8:
                                         continue
 
-                                    decoded = codecs.decode(encoded, "rot_13").casefold().replace("/", "\\\\")
+                                    decoded = codecs.decode(encoded, "rot_13").casefold().replace("/", "\\")
                                     # UserAssist entries commonly start with one of
                                     # these labels; remove it before comparing paths.
                                     for prefix in ("ueme_runpath:", "ueme_runpidl:"):
@@ -551,7 +551,7 @@ class VirtualKeyboard:
                                         continue
 
                                     normalized = decoded.strip().strip('"')
-                                    basename = normalized.rsplit("\\\\", 1)[-1]
+                                    basename = normalized.rsplit("\\", 1)[-1]
                                     stem = basename.rsplit(".", 1)[0]
                                     for token in (normalized, basename, stem):
                                         if token:
@@ -567,8 +567,8 @@ class VirtualKeyboard:
     def _app_usage_count(self, app: dict) -> int:
         """Match a Start-menu entry to its UserAssist path or application ID."""
         name = str(app.get("name", "")).casefold().strip()
-        target = str(app.get("target", "")).casefold().replace("/", "\\\\").strip()
-        basename = target.rsplit("\\\\", 1)[-1]
+        target = str(app.get("target", "")).casefold().replace("/", "\\").strip()
+        basename = target.rsplit("\\", 1)[-1]
         stem = basename.rsplit(".", 1)[0]
         candidates = [name, target, basename, stem]
 
@@ -586,7 +586,7 @@ class VirtualKeyboard:
         for key, count in self._usage_counts.items():
             if len(key) > 8 and (
                 (target and (key in target or target in key))
-                or (name and (key.endswith("\\\\" + name) or key == name))
+                or (name and (key.endswith("\\" + name) or key == name))
             ):
                 return count
         return 0
