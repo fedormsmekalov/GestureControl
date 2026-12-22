@@ -796,6 +796,9 @@ def main() -> None:
                                 mp_hands.HAND_CONNECTIONS,
                             )
 
+                if not right_hand_present:
+                    v_sign_gesture.reset()
+
                 # A stable V sign on the right hand sends one Alt+Tab shortcut.
                 if alt_tab_detected:
                     if send_alt_tab():
