@@ -3,6 +3,8 @@ import json
 import math
 import os
 import subprocess
+import shutil
+import textwrap
 import sys
 import time
 from pathlib import Path
@@ -352,6 +354,10 @@ class VirtualKeyboard:
         self.apps = []
         self.apps_page = 0
         self.apps_per_page = 16
+        self.search_query = ""
+        self.search_active = False
+        self._stats_last_refresh = 0.0
+        self._stats_cache = {}
         self.hovered_key = None
         self.left_hovered_key = None
         self.flash_tokens = {}
@@ -503,42 +509,147 @@ class VirtualKeyboard:
             print(f"Не удалось запустить {app['name']}: {error}")
             return False
 
+    def _filtered_apps(self):
+        query = self.search_query.casefold().strip()
+        if not query:
+            return self.apps
+        return [app for app in self.apps if query in app["name"].casefold()]
+
+    def _read_windows_stats(self) -> dict:
+        """Read basic system statistics using Windows and Python standard APIs."""
+        stats = {"cpu": "—", "memory": "—", "disk": "—", "uptime": "—"}
+        try:
+            class MEMORYSTATUSEX(ctypes.Structure):
+                _fields_ = [
+                    ("dwLength", ctypes.c_ulong), ("dwMemoryLoad", ctypes.c_ulong),
+                    ("ullTotalPhys", ctypes.c_ulonglong), ("ullAvailPhys", ctypes.c_ulonglong),
+                    ("ullTotalPageFile", ctypes.c_ulonglong), ("ullAvailPageFile", ctypes.c_ulonglong),
+                    ("ullTotalVirtual", ctypes.c_ulonglong), ("ullAvailVirtual", ctypes.c_ulonglong),
+                    ("ullAvailExtendedVirtual", ctypes.c_ulonglong),
+                ]
+            memory = MEMORYSTATUSEX()
+            memory.dwLength = ctypes.sizeof(memory)
+            if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(memory)):
+                used = memory.ullTotalPhys - memory.ullAvailPhys
+                total_gb = memory.ullTotalPhys / (1024 ** 3)
+                used_gb = used / (1024 ** 3)
+                stats["memory"] = f"{used_gb:.1f} / {total_gb:.1f} ГБ ({memory.dwMemoryLoad}%)"
+        except (AttributeError, OSError):
+            pass
+
+        try:
+            disk = shutil.disk_usage(os.environ.get("SystemDrive", "C:") + "\\")
+            stats["disk"] = f"{(disk.used / 1024**3):.0f} / {(disk.total / 1024**3):.0f} ГБ"
+        except (OSError, ValueError):
+            pass
+
+        try:
+            uptime_seconds = ctypes.windll.kernel32.GetTickCount64() // 1000
+            hours, remainder = divmod(int(uptime_seconds), 3600)
+            days, hours = divmod(hours, 24)
+            stats["uptime"] = f"{days} дн. {hours} ч. {remainder // 60} мин."
+        except (AttributeError, OSError):
+            pass
+
+        try:
+            class FILETIME(ctypes.Structure):
+                _fields_ = [("low", ctypes.c_ulong), ("high", ctypes.c_ulong)]
+            idle, kernel, user = FILETIME(), FILETIME(), FILETIME()
+            if ctypes.windll.kernel32.GetSystemTimes(
+                ctypes.byref(idle), ctypes.byref(kernel), ctypes.byref(user)
+            ):
+                def ft(value):
+                    return (value.high << 32) | value.low
+                total = ft(kernel) + ft(user)
+                idle_value = ft(idle)
+                previous = self._stats_cache.get("_cpu_sample")
+                self._stats_cache["_cpu_sample"] = (total, idle_value)
+                if previous:
+                    total_delta = total - previous[0]
+                    idle_delta = idle_value - previous[1]
+                    if total_delta > 0:
+                        usage = max(0.0, min(100.0, 100.0 * (total_delta - idle_delta) / total_delta))
+                        stats["cpu"] = f"{usage:.0f}%"
+        except (AttributeError, OSError):
+            pass
+        return stats
+
     def _build_keys(self) -> None:
-        """Build the keyboard or the installed-app launcher."""
+        """Build the active keyboard, app search, or Windows statistics view."""
         self.keys = []
         kw = self.key_width
         gap = self.KEY_GAP
 
-        # Tab strip is shared by both views.
         tab_y = round(self.height * 0.055)
         tab_h = max(34, round(self.height * 0.065))
-        tab_w = max(150, round(self.width * 0.13))
+        tab_w = max(170, round(self.width * 0.15))
         tab_gap = max(10, round(self.width * 0.012))
         tab_x = round(self.width * 0.025)
-        for label, view_name in (("⌨  КЛАВИАТУРА", "keyboard"), ("▦  ПРИЛОЖЕНИЯ", "apps")):
+
+        # Never show a tab for the view that is already open.
+        if self.view == "keyboard":
+            tabs = [("▦  ПРИЛОЖЕНИЯ", ("tab", "apps")), ("▤  СТАТИСТИКА", ("tab", "stats"))]
+        elif self.view == "apps":
+            tabs = [("⌨  КЛАВИАТУРА", ("tab", "keyboard")), ("▤  СТАТИСТИКА", ("tab", "stats"))]
+        else:
+            tabs = [("⌨  КЛАВИАТУРА", ("tab", "keyboard")), ("▦  ПРИЛОЖЕНИЯ", ("tab", "apps"))]
+        for label, action in tabs:
             self.keys.append({
-                "label": label, "action": ("tab", view_name),
+                "label": label, "action": action,
                 "x1": tab_x, "y1": tab_y, "x2": tab_x + tab_w, "y2": tab_y + tab_h,
             })
             tab_x += tab_w + tab_gap
 
+        if self.view == "stats":
+            stats = self._stats_cache
+            items = [
+                ("ЗАГРУЗКА ПРОЦЕССОРА", stats.get("cpu", "Сбор данных…")),
+                ("ОПЕРАТИВНАЯ ПАМЯТЬ", stats.get("memory", "Сбор данных…")),
+                ("СИСТЕМНЫЙ ДИСК", stats.get("disk", "Сбор данных…")),
+                ("ВРЕМЯ РАБОТЫ WINDOWS", stats.get("uptime", "Сбор данных…")),
+            ]
+            margin_x = round(self.width * 0.10)
+            top = round(self.height * 0.22)
+            card_gap = round(self.width * 0.025)
+            card_w = (self.width - 2 * margin_x - card_gap) // 2
+            card_h = round(self.height * 0.22)
+            for i, (heading, value) in enumerate(items):
+                row, col = divmod(i, 2)
+                x1 = margin_x + col * (card_w + card_gap)
+                y1 = top + row * (card_h + round(self.height * 0.035))
+                self.keys.append({
+                    "label": heading + "\\n" + value, "action": ("noop",),
+                    "x1": x1, "y1": y1, "x2": x1 + card_w, "y2": y1 + card_h,
+                })
+            return
+
         if self.view == "apps":
             self._scan_installed_apps()
-            top = round(self.height * 0.17)
-            bottom = round(self.height * 0.86)
-            columns = 4
-            rows = 4
+            filtered_apps = self._filtered_apps()
+            top = round(self.height * 0.20)
+            bottom = round(self.height * 0.84)
+            columns, rows = 4, 4
             margin = round(self.width * 0.035)
             card_gap_x = max(10, round(self.width * 0.012))
             card_gap_y = max(8, round(self.height * 0.018))
             card_w = (self.width - 2 * margin - (columns - 1) * card_gap_x) // columns
             card_h = (bottom - top - (rows - 1) * card_gap_y) // rows
+            page_count = max(1, (len(filtered_apps) + self.apps_per_page - 1) // self.apps_per_page)
+            self.apps_page = min(self.apps_page, page_count - 1)
             start = self.apps_page * self.apps_per_page
-            page_apps = self.apps[start:start + self.apps_per_page]
-            if not self.apps:
+            page_apps = filtered_apps[start:start + self.apps_per_page]
+
+            search_w = round(self.width * 0.55)
+            search_h = max(38, round(self.height * 0.065))
+            self.keys.append({
+                "label": ("ПОИСК: " + self.search_query) if self.search_query else "ПОИСК ПРИЛОЖЕНИЙ",
+                "action": ("search",), "x1": margin, "y1": round(self.height * 0.135),
+                "x2": margin + search_w, "y2": round(self.height * 0.135) + search_h,
+            })
+            if not filtered_apps:
+                message = "Ничего не найдено" if self.search_query else "Установленные приложения не найдены"
                 self.keys.append({
-                    "label": "Установленные приложения не найдены",
-                    "action": ("noop",),
+                    "label": message, "action": ("noop",),
                     "x1": margin, "y1": top, "x2": self.width - margin, "y2": top + card_h,
                 })
             for i, app in enumerate(page_apps):
@@ -549,25 +660,34 @@ class VirtualKeyboard:
                     "label": app["name"], "action": ("launch_app", start + i),
                     "x1": x1, "y1": y1, "x2": x1 + card_w, "y2": y1 + card_h,
                 })
-            nav_y = round(self.height * 0.89)
+            nav_y = round(self.height * 0.88)
             nav_h = max(38, round(self.height * 0.07))
             nav_w = max(130, round(self.width * 0.12))
-            self.keys.append({
-                "label": "← ПРЕД.", "action": ("apps_page", -1),
-                "x1": margin, "y1": nav_y, "x2": margin + nav_w, "y2": nav_y + nav_h,
-            })
-            self.keys.append({
-                "label": f"{self.apps_page + 1} / {max(1, (len(self.apps) + self.apps_per_page - 1) // self.apps_per_page)}",
-                "action": ("noop",), "x1": self.width // 2 - nav_w // 2, "y1": nav_y,
-                "x2": self.width // 2 + nav_w // 2, "y2": nav_y + nav_h,
-            })
-            self.keys.append({
-                "label": "ДАЛЕЕ →", "action": ("apps_page", 1),
-                "x1": self.width - margin - nav_w, "y1": nav_y,
-                "x2": self.width - margin, "y2": nav_y + nav_h,
-            })
+            self.keys.extend([
+                {"label": "← НАЗАД", "action": ("apps_page", -1),
+                 "x1": margin, "y1": nav_y, "x2": margin + nav_w, "y2": nav_y + nav_h},
+                {"label": f"{self.apps_page + 1} / {page_count}", "action": ("noop",),
+                 "x1": self.width // 2 - nav_w // 2, "y1": nav_y,
+                 "x2": self.width // 2 + nav_w // 2, "y2": nav_y + nav_h},
+                {"label": "ДАЛЕЕ →", "action": ("apps_page", 1),
+                 "x1": self.width - margin - nav_w, "y1": nav_y,
+                 "x2": self.width - margin, "y2": nav_y + nav_h},
+            ])
             return
-        gap = self.KEY_GAP
+
+        if self.search_active:
+            self.canvas.create_text(
+                self.width // 2, round(self.height * 0.135),
+                text="ПОИСК: " + (self.search_query or "введите название приложения"),
+                fill="#ffffff", font=("Segoe UI", self.title_font_size + 5, "bold"),
+            )
+            done_y = round(self.height * 0.89)
+            self.keys.append({
+                "label": "ГОТОВО — ПОКАЗАТЬ РЕЗУЛЬТАТЫ", "action": ("search_done",),
+                "x1": self.width * 0.30, "y1": done_y,
+                "x2": self.width * 0.70, "y2": done_y + max(40, round(self.height * 0.07)),
+            })
+
         row_y = (
             round(self.height * 0.15),
             round(self.height * 0.34),
@@ -600,31 +720,20 @@ class VirtualKeyboard:
                     items.append(("⌫", ("backspace",), round(kw * 1.25)))
                 add_row(items, row_y[row_index])
         elif self.keyboard_mode == "numbers":
-            rows = (
-                ("1234567890", row_y[0]),
-                ("@#$%&-*+()", row_y[1]),
-                ("'\":;!?/", row_y[2]),
-            )
+            rows = (("1234567890", row_y[0]), ("@#$%&-*+()", row_y[1]), ("'\":;!?/", row_y[2]))
             for chars, y in rows:
                 add_row([(char, ("char", char), kw) for char in chars], y)
         else:
-            rows = (
-                ("~`|•√π÷×¶∆", row_y[0]),
-                ("£¢€¥^°={}\\", row_y[1]),
-                ("%©®™✓[]<>", row_y[2]),
-            )
+            rows = (("~`|•√π÷×¶∆", row_y[0]), ("£¢€¥^°={}\\", row_y[1]), ("%©®™✓[]<>", row_y[2]))
             for chars, y in rows:
                 add_row([(char, ("char", char), kw) for char in chars], y)
 
-        # Dedicated cursor-navigation row, like the arrow cluster on a desktop keyboard.
         arrow_y = round(self.height * 0.70)
         arrow_width = round(kw * 1.0)
         arrow_gap = max(gap, round(kw * 0.12))
         arrow_items = [
-            ("←", ("arrow", VK_LEFT), arrow_width),
-            ("↑", ("arrow", VK_UP), arrow_width),
-            ("↓", ("arrow", VK_DOWN), arrow_width),
-            ("→", ("arrow", VK_RIGHT), arrow_width),
+            ("←", ("arrow", VK_LEFT), arrow_width), ("↑", ("arrow", VK_UP), arrow_width),
+            ("↓", ("arrow", VK_DOWN), arrow_width), ("→", ("arrow", VK_RIGHT), arrow_width),
         ]
         arrow_total = len(arrow_items) * arrow_width + (len(arrow_items) - 1) * arrow_gap
         arrow_x = self._center_start(arrow_total)
@@ -676,10 +785,11 @@ class VirtualKeyboard:
             text = self.canvas.create_text(
                 (key["x1"] + key["x2"]) // 2,
                 (key["y1"] + key["y2"]) // 2,
-                text=key["label"], fill="#f3f6fa",
+                text=textwrap.fill(key["label"], width=max(8, int((key["x2"] - key["x1"] - 24) / max(8, self.key_font_size * 0.48)))) if is_app_card else key["label"],
+                fill="#f3f6fa",
                 width=max(40, key["x2"] - key["x1"] - 24),
                 justify="center",
-                font=("Segoe UI", max(14, round(self.key_font_size * 0.68)) if is_app_card else self.key_font_size, "bold"),
+                font=("Segoe UI", max(11, min(19, round(self.key_font_size * 0.52))) if is_app_card else (max(12, self.title_font_size + 1) if self.view == "stats" else self.key_font_size), "bold"),
             )
             self.key_items[index] = (rect, text)
 
@@ -782,13 +892,26 @@ class VirtualKeyboard:
         self._flash_key(index)
 
         if kind == "tab":
-            if action[1] == "apps":
-                self.view = "apps"
+            self.view = action[1]
+            self.search_active = False
+            if self.view == "apps":
                 self.apps_page = 0
-            else:
-                self.view = "keyboard"
+            if self.view == "stats":
+                self._stats_cache = self._read_windows_stats()
+                self._stats_last_refresh = time.monotonic()
             self.hovered_key = None
             self.left_hovered_key = None
+            self._draw()
+            return True
+        if kind == "search":
+            self.search_active = True
+            self.view = "keyboard"
+            self._draw()
+            return True
+        if kind == "search_done":
+            self.search_active = False
+            self.view = "apps"
+            self.apps_page = 0
             self._draw()
             return True
         if kind == "launch_app":
@@ -804,6 +927,12 @@ class VirtualKeyboard:
             return True
         if kind == "char":
             character = action[1]
+            if self.search_active:
+                self.search_query += character.upper() if self.shift or self.caps_lock else character
+                if self.shift:
+                    self.shift = False
+                self._draw()
+                return True
             if self.shift or self.caps_lock:
                 character = character.upper()
             success = send_keyboard_input(key=character)
@@ -813,8 +942,18 @@ class VirtualKeyboard:
                 self._draw()
             return success
         if kind == "backspace":
+            if self.search_active:
+                self.search_query = self.search_query[:-1]
+                self._draw()
+                return True
             return send_keyboard_input(virtual_key=VK_BACK)
         if kind == "enter":
+            if self.search_active:
+                self.search_active = False
+                self.view = "apps"
+                self.apps_page = 0
+                self._draw()
+                return True
             return send_keyboard_input(virtual_key=VK_RETURN)
         if kind == "arrow":
             return send_keyboard_input(virtual_key=action[1])
@@ -865,6 +1004,10 @@ class VirtualKeyboard:
 
     def update(self) -> None:
         try:
+            if self.visible and self.view == "stats" and time.monotonic() - self._stats_last_refresh >= 1.0:
+                self._stats_cache = self._read_windows_stats()
+                self._stats_last_refresh = time.monotonic()
+                self._draw()
             self.root.update()
         except tk.TclError:
             self.visible = False
