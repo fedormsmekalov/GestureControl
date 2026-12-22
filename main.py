@@ -677,7 +677,7 @@ class VirtualKeyboard:
                 (key["x1"] + key["x2"]) // 2,
                 (key["y1"] + key["y2"]) // 2,
                 text=key["label"], fill="#f3f6fa",
-                width=max(40, key["x2"] - key["x1"] - 24) if is_app_card else None,
+                width=max(40, key["x2"] - key["x1"] - 24),
                 justify="center",
                 font=("Segoe UI", max(14, round(self.key_font_size * 0.68)) if is_app_card else self.key_font_size, "bold"),
             )
