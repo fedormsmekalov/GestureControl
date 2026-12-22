@@ -543,10 +543,10 @@ class VirtualKeyboard:
                                             decoded = decoded[len(prefix):]
                                             break
 
-                                    raw_count = struct.unpack_from("<I", data, 4)[0]
-                                    # Windows adds a five-run bias to UserAssist's
-                                    # stored counter on modern versions.
-                                    run_count = max(0, raw_count - 5)
+                                    # On modern Windows the DWORD at offset 4
+                                    # is the run counter; the legacy +5 adjustment
+                                    # must not be applied to the Vista+/Win10 layout.
+                                    run_count = struct.unpack_from("<I", data, 4)[0]
                                     if not run_count:
                                         continue
 
