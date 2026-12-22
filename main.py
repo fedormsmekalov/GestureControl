@@ -914,7 +914,8 @@ class VirtualKeyboard:
                 return self._open_app(self.apps[action[1]])
             return False
         if kind == "apps_page":
-            page_count = max(1, (len(self.apps) + self.apps_per_page - 1) // self.apps_per_page)
+            filtered_apps = self._filtered_apps()
+            page_count = max(1, (len(filtered_apps) + self.apps_per_page - 1) // self.apps_per_page)
             self.apps_page = max(0, min(page_count - 1, self.apps_page + action[1]))
             self._draw()
             return True
