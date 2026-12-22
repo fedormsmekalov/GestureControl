@@ -625,7 +625,7 @@ def main() -> None:
     try:
         with mp_hands.Hands(
             static_image_mode=False,
-            max_num_hands=1,
+            max_num_hands=2,
             model_complexity=detection_config["model_complexity"],
             min_detection_confidence=detection_config["min_detection_confidence"],
             min_tracking_confidence=detection_config["min_tracking_confidence"],
@@ -643,31 +643,40 @@ def main() -> None:
                 fist_detected = False
                 snap_detected = False
                 hand_position = None
-                hand_present = bool(results.multi_hand_landmarks)
+                left_hand_present = False
+                right_hand_present = False
 
                 if results.multi_hand_landmarks:
-                    update_mouse_controls(
-                        results.multi_hand_landmarks[0],
-                        screen_width,
-                        screen_height,
-                        mouse_state,
-                        cursor_state,
-                        keyboard,
-                    )
-                    hand_landmarks = results.multi_hand_landmarks[0]
-                    fist_detected = gesture.detect(hand_landmarks)
-                    snap_detected = snap_gesture.detect(hand_landmarks)
-                    hand_position = gesture.get_position(hand_landmarks)
+                    for hand_index, hand_landmarks in enumerate(results.multi_hand_landmarks):
+                        handedness = results.multi_handedness[hand_index].classification[0].label
+                        if handedness == "Left":
+                            # Left hand is reserved exclusively for window dragging.
+                            left_hand_present = True
+                            fist_detected = gesture.detect(hand_landmarks)
+                            hand_position = gesture.get_position(hand_landmarks)
+                        elif handedness == "Right":
+                            # All other gestures (cursor, clicks, keyboard, finger snap)
+                            # are handled only by the right hand.
+                            right_hand_present = True
+                            update_mouse_controls(
+                                hand_landmarks,
+                                screen_width,
+                                screen_height,
+                                mouse_state,
+                                cursor_state,
+                                keyboard,
+                            )
+                            snap_detected = snap_gesture.detect(hand_landmarks)
 
-                    if display_config["show_landmarks"]:
-                        mp_drawing.draw_landmarks(
-                            frame,
-                            hand_landmarks,
-                            mp_hands.HAND_CONNECTIONS,
-                        )
+                        if display_config["show_landmarks"]:
+                            mp_drawing.draw_landmarks(
+                                frame,
+                                hand_landmarks,
+                                mp_hands.HAND_CONNECTIONS,
+                            )
 
                 # A detected finger snap toggles the custom transparent keyboard.
-                if snap_detected and drag_window is None and keyboard is not None:
+                if snap_detected and right_hand_present and drag_window is None and keyboard is not None:
                     keyboard.toggle()
 
                 if fist_detected:
