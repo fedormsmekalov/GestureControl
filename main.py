@@ -84,9 +84,9 @@ def update_mouse_controls(hand_landmarks, screen_width: int, screen_height: int,
     target_x = max(0, min(screen_width - 1, target_x))
     target_y = max(0, min(screen_height - 1, target_y))
 
-    # One Euro Filter: strong stabilization at low speed, less smoothing
-    # during deliberate movement. Unlike a fixed dead zone, it preserves
-    # small intentional movements instead of discarding them.
+    # Stationary lock prevents landmark jitter from moving the cursor.
+    # A small 9 px activation radius lets intentional movement start, while
+    # the One Euro Filter keeps motion smooth once the hand is moving.
     now = time.perf_counter()
     if cursor_state.get("x") is None or cursor_state.get("y") is None:
         cursor_state["x"] = target_x
@@ -96,34 +96,69 @@ def update_mouse_controls(hand_landmarks, screen_width: int, screen_height: int,
         cursor_state["dx"] = 0.0
         cursor_state["dy"] = 0.0
         cursor_state["timestamp"] = now
+        cursor_state["stationary"] = True
+        cursor_state["rest_x"] = target_x
+        cursor_state["rest_y"] = target_y
+        cursor_state["slow_since"] = None
     else:
         dt = max(0.001, min(0.1, now - cursor_state.get("timestamp", now)))
-        derivative_cutoff = 1.0
-        min_cutoff = 1.0
-        beta = 0.015
 
-        def filter_alpha(cutoff: float) -> float:
-            tau = 1.0 / (2.0 * math.pi * cutoff)
-            return 1.0 / (1.0 + tau / dt)
+        if cursor_state.get("stationary", True):
+            rest_dx = target_x - cursor_state["rest_x"]
+            rest_dy = target_y - cursor_state["rest_y"]
+            if math.hypot(rest_dx, rest_dy) >= 9.0:
+                cursor_state["stationary"] = False
+                cursor_state["slow_since"] = None
+                cursor_state["raw_x"] = target_x
+                cursor_state["raw_y"] = target_y
+                cursor_state["dx"] = 0.0
+                cursor_state["dy"] = 0.0
+                cursor_state["timestamp"] = now
+        else:
+            derivative_cutoff = 1.0
+            min_cutoff = 0.8
+            beta = 0.025
 
-        raw_dx = (target_x - cursor_state["raw_x"]) / dt
-        raw_dy = (target_y - cursor_state["raw_y"]) / dt
-        derivative_alpha = filter_alpha(derivative_cutoff)
-        cursor_state["dx"] += derivative_alpha * (raw_dx - cursor_state["dx"])
-        cursor_state["dy"] += derivative_alpha * (raw_dy - cursor_state["dy"])
+            def filter_alpha(cutoff: float) -> float:
+                tau = 1.0 / (2.0 * math.pi * cutoff)
+                return 1.0 / (1.0 + tau / dt)
 
-        cutoff_x = min_cutoff + beta * abs(cursor_state["dx"])
-        cutoff_y = min_cutoff + beta * abs(cursor_state["dy"])
-        alpha_x = filter_alpha(cutoff_x)
-        alpha_y = filter_alpha(cutoff_y)
-        cursor_state["x"] += alpha_x * (target_x - cursor_state["x"])
-        cursor_state["y"] += alpha_y * (target_y - cursor_state["y"])
-        cursor_state["raw_x"] = target_x
-        cursor_state["raw_y"] = target_y
-        cursor_state["timestamp"] = now
+            raw_dx = (target_x - cursor_state["raw_x"]) / dt
+            raw_dy = (target_y - cursor_state["raw_y"]) / dt
+            derivative_alpha = filter_alpha(derivative_cutoff)
+            cursor_state["dx"] += derivative_alpha * (raw_dx - cursor_state["dx"])
+            cursor_state["dy"] += derivative_alpha * (raw_dy - cursor_state["dy"])
 
-    # Apply every actual pixel change; no 10 px threshold, so fine movements
-    # remain available for accurate pointing.
+            cutoff_x = min_cutoff + beta * abs(cursor_state["dx"])
+            cutoff_y = min_cutoff + beta * abs(cursor_state["dy"])
+            alpha_x = filter_alpha(cutoff_x)
+            alpha_y = filter_alpha(cutoff_y)
+            cursor_state["x"] += alpha_x * (target_x - cursor_state["x"])
+            cursor_state["y"] += alpha_y * (target_y - cursor_state["y"])
+
+            # Re-enter the stationary lock after the hand settles. This
+            # freezes the last cursor position instead of following residual
+            # camera/landmark noise indefinitely.
+            speed = math.hypot(cursor_state["dx"], cursor_state["dy"])
+            if speed < 30.0:
+                if cursor_state.get("slow_since") is None:
+                    cursor_state["slow_since"] = now
+                elif now - cursor_state["slow_since"] >= 0.30:
+                    cursor_state["stationary"] = True
+                    cursor_state["rest_x"] = target_x
+                    cursor_state["rest_y"] = target_y
+                    cursor_state["x"] = float(cursor_state.get("sent_x", cursor_state["x"]))
+                    cursor_state["y"] = float(cursor_state.get("sent_y", cursor_state["y"]))
+                    cursor_state["dx"] = 0.0
+                    cursor_state["dy"] = 0.0
+            else:
+                cursor_state["slow_since"] = None
+
+            cursor_state["raw_x"] = target_x
+            cursor_state["raw_y"] = target_y
+            cursor_state["timestamp"] = now
+
+    # In stationary mode the filtered position is deliberately held fixed.
     filtered_x = round(cursor_state["x"])
     filtered_y = round(cursor_state["y"])
     if (
