@@ -276,6 +276,7 @@ class VirtualKeyboard:
         self.shift = False
         self.hovered_key = None
         self.pointer_items = {}
+        self.pointer_positions = {}
         self.keys = []
         self.key_items = {}
 
@@ -404,6 +405,9 @@ class VirtualKeyboard:
 
     def _draw(self) -> None:
         self.canvas.delete("all")
+        # Canvas item IDs become invalid after delete("all"), so recreate
+        # active pointers from their last known positions after every redraw.
+        self.pointer_items = {}
         self.key_items = {}
         self.canvas.create_rectangle(
             5, 5, self.width - 5, self.height - 5,
@@ -432,6 +436,13 @@ class VirtualKeyboard:
             )
             self.key_items[index] = (rect, text)
 
+        for pointer_id, (px, py) in self.pointer_positions.items():
+            color = "#ffcf5a" if pointer_id == "left" else "#70d6ff"
+            self.pointer_items[pointer_id] = self.canvas.create_oval(
+                px - 8, py - 8, px + 8, py + 8,
+                fill=color, outline="white", width=2,
+            )
+
     def _key_index_at(self, screen_x: int, screen_y: int):
         if not self.visible:
             return None
@@ -449,11 +460,22 @@ class VirtualKeyboard:
         if not self.visible:
             return
         px, py = screen_x - self.x, screen_y - self.y
-        color = "#ffcf5a" if pointer_id == "left" else "#70d6ff"
-        if pointer_id not in self.pointer_items:
-            self.pointer_items[pointer_id] = self.canvas.create_oval(px-8, py-8, px+8, py+8, fill=color, outline="white", width=2)
-        else:
-            self.canvas.coords(self.pointer_items[pointer_id], px-8, py-8, px+8, py+8)
+        self.pointer_positions[pointer_id] = (px, py)
+
+        # The right hand uses the real Windows cursor. Only the left hand
+        # needs a separately rendered pointer on the virtual keyboard.
+        if pointer_id == "left":
+            if pointer_id not in self.pointer_items:
+                self.pointer_items[pointer_id] = self.canvas.create_oval(
+                    px - 8, py - 8, px + 8, py + 8,
+                    fill="#ffcf5a", outline="white", width=2,
+                )
+            else:
+                self.canvas.coords(
+                    self.pointer_items[pointer_id],
+                    px - 8, py - 8, px + 8, py + 8,
+                )
+
         next_hovered = self._key_index_at(screen_x, screen_y)
         if pointer_id == "right":
             previous = self.hovered_key
@@ -462,7 +484,11 @@ class VirtualKeyboard:
                 if index is not None and index in self.key_items:
                     rect, _ = self.key_items[index]
                     active = index == self.hovered_key
-                    self.canvas.itemconfigure(rect, fill="#526b88" if active else "#29384a", outline="#9bb6d3" if active else "#536477")
+                    self.canvas.itemconfigure(
+                        rect,
+                        fill="#526b88" if active else "#29384a",
+                        outline="#9bb6d3" if active else "#536477",
+                    )
 
     def activate_at(self, screen_x: int, screen_y: int, pointer_id: str = "right") -> bool:
         index = self._key_index_at(screen_x, screen_y)
@@ -667,7 +693,9 @@ def main() -> None:
                                 mouse_state,
                                 cursor_state,
                                 keyboard,
-                                keyboard_only=bool(keyboard is not None and keyboard.visible),
+                                # Keep the native Windows cursor tracking the right thumb,
+                                # including while the virtual keyboard is open.
+                                keyboard_only=False,
                                 pointer_id="right",
                             )
                             snap_detected = snap_gesture.detect(hand_landmarks)
