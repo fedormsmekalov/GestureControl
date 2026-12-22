@@ -1,6 +1,8 @@
 import ctypes
 import json
 import math
+import os
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -346,6 +348,10 @@ class VirtualKeyboard:
         self.shift = False
         self.caps_lock = False
         self.keyboard_mode = "letters"  # letters, numbers, symbols
+        self.view = "keyboard"  # keyboard or apps
+        self.apps = []
+        self.apps_page = 0
+        self.apps_per_page = 16
         self.hovered_key = None
         self.left_hovered_key = None
         self.flash_tokens = {}
@@ -435,10 +441,126 @@ class VirtualKeyboard:
     def _center_start(self, total_width: int) -> int:
         return (self.width - total_width) // 2
 
+    def _scan_installed_apps(self) -> None:
+        """Load installed apps exposed by the Windows Start menu."""
+        found = {}
+        # Classic desktop applications and shortcuts.
+        start_menu_dirs = [
+            Path(os.environ.get("APPDATA", "")) / "Microsoft/Windows/Start Menu/Programs",
+            Path(os.environ.get("PROGRAMDATA", "")) / "Microsoft/Windows/Start Menu/Programs",
+        ]
+        for folder in start_menu_dirs:
+            if not folder.is_dir():
+                continue
+            try:
+                for shortcut in folder.rglob("*.lnk"):
+                    name = shortcut.stem.strip()
+                    if name:
+                        found.setdefault(name.casefold(), {"name": name, "target": str(shortcut), "kind": "shortcut"})
+            except OSError:
+                pass
+
+        # Packaged/UWP apps are also listed by Windows Start.
+        try:
+            command = (
+                "Get-StartApps | Select-Object Name,AppID | "
+                "ConvertTo-Json -Compress"
+            )
+            result = subprocess.run(
+                ["powershell", "-NoProfile", "-Command", command],
+                capture_output=True, text=True, timeout=12,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                encoding="utf-8", errors="replace",
+            )
+            if result.returncode == 0 and result.stdout.strip():
+                entries = json.loads(result.stdout)
+                if isinstance(entries, dict):
+                    entries = [entries]
+                for entry in entries:
+                    name = str(entry.get("Name", "")).strip()
+                    app_id = str(entry.get("AppID", "")).strip()
+                    if name and app_id:
+                        found.setdefault(name.casefold(), {"name": name, "target": app_id, "kind": "app"})
+        except (OSError, subprocess.SubprocessError, json.JSONDecodeError, TypeError):
+            pass
+
+        self.apps = sorted(found.values(), key=lambda item: item["name"].casefold())
+        self.apps_page = min(self.apps_page, max(0, (len(self.apps) - 1) // self.apps_per_page))
+
+    def _open_app(self, app: dict) -> bool:
+        """Launch a selected Start-menu shortcut or packaged Windows app."""
+        try:
+            if app["kind"] == "app":
+                os.startfile("shell:AppsFolder\\" + app["target"])
+            else:
+                os.startfile(app["target"])
+            self.root.withdraw()
+            self.visible = False
+            self.view = "keyboard"
+            print(f"Запуск приложения: {app['name']}")
+            return True
+        except (OSError, AttributeError) as error:
+            print(f"Не удалось запустить {app['name']}: {error}")
+            return False
+
     def _build_keys(self) -> None:
-        """Build phone-style letter, number and symbol layouts."""
+        """Build the keyboard or the installed-app launcher."""
         self.keys = []
         kw = self.key_width
+        gap = self.KEY_GAP
+
+        # Tab strip is shared by both views.
+        tab_y = round(self.height * 0.055)
+        tab_h = max(34, round(self.height * 0.065))
+        tab_w = max(150, round(self.width * 0.13))
+        tab_gap = max(10, round(self.width * 0.012))
+        tab_x = round(self.width * 0.025)
+        for label, view_name in (("⌨  КЛАВИАТУРА", "keyboard"), ("▦  ПРИЛОЖЕНИЯ", "apps")):
+            self.keys.append({
+                "label": label, "action": ("tab", view_name),
+                "x1": tab_x, "y1": tab_y, "x2": tab_x + tab_w, "y2": tab_y + tab_h,
+            })
+            tab_x += tab_w + tab_gap
+
+        if self.view == "apps":
+            self._scan_installed_apps()
+            top = round(self.height * 0.17)
+            bottom = round(self.height * 0.86)
+            columns = 4
+            rows = 4
+            margin = round(self.width * 0.035)
+            card_gap_x = max(10, round(self.width * 0.012))
+            card_gap_y = max(8, round(self.height * 0.018))
+            card_w = (self.width - 2 * margin - (columns - 1) * card_gap_x) // columns
+            card_h = (bottom - top - (rows - 1) * card_gap_y) // rows
+            start = self.apps_page * self.apps_per_page
+            page_apps = self.apps[start:start + self.apps_per_page]
+            for i, app in enumerate(page_apps):
+                row, col = divmod(i, columns)
+                x1 = margin + col * (card_w + card_gap_x)
+                y1 = top + row * (card_h + card_gap_y)
+                self.keys.append({
+                    "label": app["name"], "action": ("launch_app", start + i),
+                    "x1": x1, "y1": y1, "x2": x1 + card_w, "y2": y1 + card_h,
+                })
+            nav_y = round(self.height * 0.89)
+            nav_h = max(38, round(self.height * 0.07))
+            nav_w = max(130, round(self.width * 0.12))
+            self.keys.append({
+                "label": "← НАЗАД", "action": ("apps_page", -1),
+                "x1": margin, "y1": nav_y, "x2": margin + nav_w, "y2": nav_y + nav_h,
+            })
+            self.keys.append({
+                "label": f"{self.apps_page + 1} / {max(1, (len(self.apps) + self.apps_per_page - 1) // self.apps_per_page)}",
+                "action": ("noop",), "x1": self.width // 2 - nav_w // 2, "y1": nav_y,
+                "x2": self.width // 2 + nav_w // 2, "y2": nav_y + nav_h,
+            })
+            self.keys.append({
+                "label": "ДАЛЕЕ →", "action": ("apps_page", 1),
+                "x1": self.width - margin - nav_w, "y1": nav_y,
+                "x2": self.width - margin, "y2": nav_y + nav_h,
+            })
+            return
         gap = self.KEY_GAP
         row_y = (
             round(self.height * 0.15),
@@ -526,7 +648,7 @@ class VirtualKeyboard:
             5, 5, self.width - 5, self.height - 5,
             fill="#131d2b", outline="#718096", width=2,
         )
-        title = "GESTURECONTROL  ·  TOUCH TO TYPE"
+        title = "GESTURECONTROL  ·  ВЫБЕРИТЕ ПРИЛОЖЕНИЕ" if self.view == "apps" else "GESTURECONTROL  ·  TOUCH TO TYPE"
         self.canvas.create_text(
             18, 22, text=title, anchor="w",
             fill="#cbd5e1", font=("Segoe UI", self.title_font_size, "bold"),
@@ -536,7 +658,8 @@ class VirtualKeyboard:
         for index, key in enumerate(self.keys):
             right_hovered = index == self.hovered_key
             left_hovered = index == self.left_hovered_key
-            fill = "#35d05b" if index in self.flash_tokens else ("#e2e8f0" if right_hovered else "#29384a")
+            selected_tab = key["action"][0] == "tab" and key["action"][1] == self.view
+            fill = "#35d05b" if index in self.flash_tokens else ("#e2e8f0" if right_hovered else ("#405a73" if selected_tab else "#29384a"))
             outline = "#ffffff" if left_hovered else "#536477"
             rect = self.canvas.create_rectangle(
                 key["x1"], key["y1"], key["x2"], key["y2"],
@@ -649,6 +772,27 @@ class VirtualKeyboard:
         kind = action[0]
         self._flash_key(index)
 
+        if kind == "tab":
+            if action[1] == "apps":
+                self.view = "apps"
+                self._scan_installed_apps()
+            else:
+                self.view = "keyboard"
+            self.hovered_key = None
+            self.left_hovered_key = None
+            self._draw()
+            return True
+        if kind == "launch_app":
+            if 0 <= action[1] < len(self.apps):
+                return self._open_app(self.apps[action[1]])
+            return False
+        if kind == "apps_page":
+            page_count = max(1, (len(self.apps) + self.apps_per_page - 1) // self.apps_per_page)
+            self.apps_page = max(0, min(page_count - 1, self.apps_page + action[1]))
+            self._draw()
+            return True
+        if kind == "noop":
+            return True
         if kind == "char":
             character = action[1]
             if self.shift or self.caps_lock:
