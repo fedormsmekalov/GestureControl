@@ -34,6 +34,8 @@ class WindowSwitcher:
         user32.SetWindowLongW.restype = ctypes.c_long
         user32.EnumWindows.argtypes = [WNDENUMPROC, ctypes.c_void_p]
         user32.EnumWindows.restype = ctypes.c_bool
+        user32.IsWindow.argtypes = [ctypes.c_void_p]
+        user32.IsWindow.restype = ctypes.c_bool
         user32.IsWindowVisible.argtypes = [ctypes.c_void_p]
         user32.IsWindowVisible.restype = ctypes.c_bool
         user32.GetWindowTextLengthW.argtypes = [ctypes.c_void_p]
