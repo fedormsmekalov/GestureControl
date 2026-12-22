@@ -106,7 +106,7 @@ def update_mouse_controls(hand_landmarks, screen_width: int, screen_height: int,
         if cursor_state.get("stationary", True):
             rest_dx = target_x - cursor_state["rest_x"]
             rest_dy = target_y - cursor_state["rest_y"]
-            if math.hypot(rest_dx, rest_dy) >= 9.0:
+            if math.hypot(rest_dx, rest_dy) >= 20.0:
                 cursor_state["stationary"] = False
                 cursor_state["slow_since"] = None
                 cursor_state["raw_x"] = target_x
