@@ -325,12 +325,16 @@ class VirtualKeyboard:
         if tk is None:
             raise RuntimeError("В этой установке Python отсутствует tkinter.")
 
+        # Win32 reports physical pixels while Tk may use DPI-scaled
+        # logical pixels. Keep both coordinate spaces and translate hand
+        # positions at the input boundary; do not change process-wide DPI.
         self.screen_width = screen_width
         self.screen_height = screen_height
-
-        # The keyboard overlay now covers the entire desktop.
-        self.width = screen_width
-        self.height = screen_height
+        self.root = tk.Tk()
+        self.width = self.root.winfo_screenwidth()
+        self.height = self.root.winfo_screenheight()
+        self.scale_x = self.width / max(1, screen_width)
+        self.scale_y = self.height / max(1, screen_height)
         self.x = 0
         self.y = 0
 
@@ -368,7 +372,6 @@ class VirtualKeyboard:
         self.keys = []
         self.key_items = {}
 
-        self.root = tk.Tk()
         self.root.withdraw()
         self.root.overrideredirect(True)
         self.root.configure(bg=self.WINDOW_COLOR)
@@ -583,7 +586,7 @@ class VirtualKeyboard:
 
         tab_y = round(self.height * 0.055)
         tab_h = max(34, round(self.height * 0.065))
-        tab_w = max(170, round(self.width * 0.15))
+        tab_w = min(round(self.width * 0.22), max(150, round(self.width * 0.16)))
         tab_gap = max(10, round(self.width * 0.012))
         tab_x = round(self.width * 0.025)
 
@@ -627,11 +630,11 @@ class VirtualKeyboard:
         if self.view == "apps":
             self._scan_installed_apps()
             filtered_apps = self._filtered_apps()
-            top = round(self.height * 0.20)
-            bottom = round(self.height * 0.84)
+            top = round(self.height * 0.245)
+            bottom = round(self.height * 0.835)
             columns, rows = 4, 4
-            margin = round(self.width * 0.035)
-            card_gap_x = max(10, round(self.width * 0.012))
+            margin = round(self.width * 0.045)
+            card_gap_x = max(10, round(self.width * 0.018))
             card_gap_y = max(8, round(self.height * 0.018))
             card_w = (self.width - 2 * margin - (columns - 1) * card_gap_x) // columns
             card_h = (bottom - top - (rows - 1) * card_gap_y) // rows
@@ -640,12 +643,12 @@ class VirtualKeyboard:
             start = self.apps_page * self.apps_per_page
             page_apps = filtered_apps[start:start + self.apps_per_page]
 
-            search_w = round(self.width * 0.55)
+            search_w = min(round(self.width * 0.72), round(self.width * 0.62))
             search_h = max(38, round(self.height * 0.065))
             self.keys.append({
                 "label": ("ПОИСК: " + self.search_query) if self.search_query else "ПОИСК ПРИЛОЖЕНИЙ",
-                "action": ("search",), "x1": margin, "y1": round(self.height * 0.135),
-                "x2": margin + search_w, "y2": round(self.height * 0.135) + search_h,
+                "action": ("search",), "x1": (self.width - search_w) // 2, "y1": round(self.height * 0.145),
+                "x2": (self.width + search_w) // 2, "y2": round(self.height * 0.145) + search_h,
             })
             if not filtered_apps:
                 message = "Ничего не найдено" if self.search_query else "Установленные приложения не найдены"
@@ -777,15 +780,33 @@ class VirtualKeyboard:
                 fill=fill, stipple="gray50" if right_hovered else "",
                 outline=outline, width=3 if left_hovered else 1,
             )
-            is_app_card = self.view == "apps" and key["action"][0] == "launch_app"
+            action_kind = key["action"][0]
+            is_app_card = self.view == "apps" and action_kind == "launch_app"
+            is_tab = action_kind == "tab"
+            is_navigation = action_kind == "apps_page"
+            is_search = action_kind == "search"
+            if is_app_card:
+                font_size = max(10, min(16, round(self.key_font_size * 0.42)))
+            elif is_tab or is_search:
+                font_size = max(11, min(18, round(self.key_font_size * 0.56)))
+            elif is_navigation:
+                font_size = max(10, min(15, round(self.key_font_size * 0.46)))
+            elif self.view == "stats":
+                font_size = max(11, min(17, round(self.key_font_size * 0.56)))
+            else:
+                font_size = self.key_font_size
+            label = key["label"]
+            if is_app_card:
+                chars_per_line = max(7, int((key["x2"] - key["x1"] - 20) / max(7, font_size * 0.55)))
+                label = textwrap.fill(label, width=chars_per_line)
             text = self.canvas.create_text(
                 (key["x1"] + key["x2"]) // 2,
                 (key["y1"] + key["y2"]) // 2,
-                text=textwrap.fill(key["label"], width=max(8, int((key["x2"] - key["x1"] - 24) / max(8, self.key_font_size * 0.48)))) if is_app_card else key["label"],
+                text=label,
                 fill="#f3f6fa",
-                width=max(40, key["x2"] - key["x1"] - 24),
+                width=max(36, key["x2"] - key["x1"] - 20),
                 justify="center",
-                font=("Segoe UI", max(11, min(19, round(self.key_font_size * 0.52))) if is_app_card else (max(12, self.title_font_size + 1) if self.view == "stats" else self.key_font_size), "bold"),
+                font=("Segoe UI", font_size, "bold"),
             )
             self.key_items[index] = (rect, text)
 
@@ -798,11 +819,16 @@ class VirtualKeyboard:
                 fill="#ffcf5a", outline="white", width=2,
             )
 
+    def _to_canvas_point(self, screen_x: int, screen_y: int):
+        return (
+            round((screen_x - self.x) * self.scale_x),
+            round((screen_y - self.y) * self.scale_y),
+        )
+
     def _key_index_at(self, screen_x: int, screen_y: int):
         if not self.visible:
             return None
-        local_x = screen_x - self.x
-        local_y = screen_y - self.y
+        local_x, local_y = self._to_canvas_point(screen_x, screen_y)
         for index, key in enumerate(self.keys):
             if (
                 key["x1"] <= local_x <= key["x2"]
@@ -814,7 +840,7 @@ class VirtualKeyboard:
     def update_pointer(self, screen_x: int, screen_y: int, pointer_id: str = "right") -> None:
         if not self.visible:
             return
-        px, py = screen_x - self.x, screen_y - self.y
+        px, py = self._to_canvas_point(screen_x, screen_y)
         self.pointer_positions[pointer_id] = (px, py)
 
         # The right hand uses the real Windows cursor. Only the left hand
