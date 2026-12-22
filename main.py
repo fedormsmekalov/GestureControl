@@ -85,8 +85,8 @@ def update_mouse_controls(hand_landmarks, screen_width: int, screen_height: int,
     target_y = max(0, min(screen_height - 1, target_y))
 
     # Stationary lock prevents landmark jitter from moving the cursor.
-    # A small 9 px activation radius lets intentional movement start, while
-    # the One Euro Filter keeps motion smooth once the hand is moving.
+    # The longer the hand stays still, the farther it must move to unlock.
+    # Once movement starts, the One Euro Filter keeps the cursor smooth.
     now = time.perf_counter()
     if cursor_state.get("x") is None or cursor_state.get("y") is None:
         cursor_state["x"] = target_x
@@ -99,6 +99,7 @@ def update_mouse_controls(hand_landmarks, screen_width: int, screen_height: int,
         cursor_state["stationary"] = True
         cursor_state["rest_x"] = target_x
         cursor_state["rest_y"] = target_y
+        cursor_state["stationary_since"] = now
         cursor_state["slow_since"] = None
     else:
         dt = max(0.001, min(0.1, now - cursor_state.get("timestamp", now)))
@@ -106,7 +107,10 @@ def update_mouse_controls(hand_landmarks, screen_width: int, screen_height: int,
         if cursor_state.get("stationary", True):
             rest_dx = target_x - cursor_state["rest_x"]
             rest_dy = target_y - cursor_state["rest_y"]
-            if math.hypot(rest_dx, rest_dy) >= 20.0:
+            stationary_since = cursor_state.get("stationary_since", now)
+            stationary_duration = max(0.0, now - stationary_since)
+            movement_threshold = 20.0 + min(100.0, stationary_duration * 25.0)
+            if math.hypot(rest_dx, rest_dy) >= movement_threshold:
                 cursor_state["stationary"] = False
                 cursor_state["slow_since"] = None
                 cursor_state["raw_x"] = target_x
@@ -147,6 +151,7 @@ def update_mouse_controls(hand_landmarks, screen_width: int, screen_height: int,
                     cursor_state["stationary"] = True
                     cursor_state["rest_x"] = target_x
                     cursor_state["rest_y"] = target_y
+                    cursor_state["stationary_since"] = now
                     cursor_state["x"] = float(cursor_state.get("sent_x", cursor_state["x"]))
                     cursor_state["y"] = float(cursor_state.get("sent_y", cursor_state["y"]))
                     cursor_state["dx"] = 0.0
