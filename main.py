@@ -686,7 +686,7 @@ def main() -> None:
                 else:
                     fist_frames = 0
                     if drag_window is not None:
-                        if hand_present:
+                        if left_hand_present:
                             # An open hand means an intentional release.
                             missing_frames += 1
                             hand_lost_frames = 0
