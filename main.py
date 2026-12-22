@@ -535,6 +535,12 @@ class VirtualKeyboard:
             card_h = (bottom - top - (rows - 1) * card_gap_y) // rows
             start = self.apps_page * self.apps_per_page
             page_apps = self.apps[start:start + self.apps_per_page]
+            if not self.apps:
+                self.keys.append({
+                    "label": "Установленные приложения не найдены",
+                    "action": ("noop",),
+                    "x1": margin, "y1": top, "x2": self.width - margin, "y2": top + card_h,
+                })
             for i, app in enumerate(page_apps):
                 row, col = divmod(i, columns)
                 x1 = margin + col * (card_w + card_gap_x)
@@ -666,11 +672,14 @@ class VirtualKeyboard:
                 fill=fill, stipple="gray50" if right_hovered else "",
                 outline=outline, width=3 if left_hovered else 1,
             )
+            is_app_card = self.view == "apps" and key["action"][0] == "launch_app"
             text = self.canvas.create_text(
                 (key["x1"] + key["x2"]) // 2,
                 (key["y1"] + key["y2"]) // 2,
                 text=key["label"], fill="#f3f6fa",
-                font=("Segoe UI", self.key_font_size, "bold"),
+                width=max(40, key["x2"] - key["x1"] - 24) if is_app_card else None,
+                justify="center",
+                font=("Segoe UI", max(14, round(self.key_font_size * 0.68)) if is_app_card else self.key_font_size, "bold"),
             )
             self.key_items[index] = (rect, text)
 
@@ -775,7 +784,7 @@ class VirtualKeyboard:
         if kind == "tab":
             if action[1] == "apps":
                 self.view = "apps"
-                self._scan_installed_apps()
+                self.apps_page = 0
             else:
                 self.view = "keyboard"
             self.hovered_key = None
