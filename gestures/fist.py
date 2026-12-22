@@ -6,6 +6,8 @@ class FistGesture:
 
     FIST_FRAMES = 7
     OPEN_FRAMES = 5
+    FINGER_CURL_RATIO = 0.82
+    THUMB_FOLD_RATIO = 0.95
 
     FINGERS = ((6, 8), (10, 12), (14, 16), (18, 20))
 
@@ -27,11 +29,11 @@ class FistGesture:
         wrist = p[0]
         curled = 0
         for pip_index, tip_index in self.FINGERS:
-            if self._distance(p[tip_index], wrist) < self._distance(p[pip_index], wrist) * 1.08:
+            if self._distance(p[tip_index], wrist) < self._distance(p[pip_index], wrist) * self.FINGER_CURL_RATIO:
                 curled += 1
 
         # The thumb should be folded across the palm, not merely outside the frame.
-        thumb_folded = self._distance(p[4], p[5]) < self._distance(p[2], p[5]) * 1.15
+        thumb_folded = self._distance(p[4], p[5]) < self._distance(p[2], p[5]) * self.THUMB_FOLD_RATIO
         is_fist = curled >= 4 and thumb_folded
 
         if is_fist:
