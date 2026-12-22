@@ -40,6 +40,12 @@ class WindowSwitcher:
         user32.GetWindowTextLengthW.restype = ctypes.c_int
         user32.GetWindowTextW.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p, ctypes.c_int]
         user32.GetWindowTextW.restype = ctypes.c_int
+        user32.GetClassNameW.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p, ctypes.c_int]
+        user32.GetClassNameW.restype = ctypes.c_int
+        user32.GetWindow.argtypes = [ctypes.c_void_p, ctypes.c_uint]
+        user32.GetWindow.restype = ctypes.c_void_p
+        user32.GetAncestor.argtypes = [ctypes.c_void_p, ctypes.c_uint]
+        user32.GetAncestor.restype = ctypes.c_void_p
         user32.GetWindowThreadProcessId.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_ulong)]
         user32.GetWindowThreadProcessId.restype = ctypes.c_ulong
         user32.SetWindowPos.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int, ctypes.c_int,
@@ -75,6 +81,54 @@ class WindowSwitcher:
         user32.GetWindowTextW(hwnd, buf, length + 1)
         return buf.value.strip()
 
+    @staticmethod
+    def _window_class(hwnd):
+        buf = ctypes.create_unicode_buffer(256)
+        user32.GetClassNameW(hwnd, buf, len(buf))
+        return buf.value
+
+    def _is_real_app_window(self, hwnd):
+        # Exclude desktop/taskbar infrastructure and windows Windows has
+        # cloaked (for example, hidden UWP/shell surfaces).
+        excluded_classes = {
+            "Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd",
+            "NotifyIconOverflowWindow", "Windows.UI.Core.CoreWindow",
+            "XamlExplorerHostIslandWindow",
+        }
+        if self._window_class(hwnd) in excluded_classes:
+            return False
+
+        DWMWA_CLOAKED = 14
+        cloaked = ctypes.c_int(0)
+        try:
+            dwmapi = ctypes.windll.dwmapi
+            dwmapi.DwmGetWindowAttribute.argtypes = [
+                ctypes.c_void_p, ctypes.c_uint, ctypes.c_void_p, ctypes.c_uint
+            ]
+            dwmapi.DwmGetWindowAttribute.restype = ctypes.c_long
+            result = dwmapi.DwmGetWindowAttribute(
+                hwnd, DWMWA_CLOAKED, ctypes.byref(cloaked), ctypes.sizeof(cloaked)
+            )
+            if result == 0 and cloaked.value:
+                return False
+        except (AttributeError, OSError):
+            pass
+
+        ex_style = user32.GetWindowLongW(hwnd, -20)
+        WS_EX_TOOLWINDOW = 0x00000080
+        WS_EX_APPWINDOW = 0x00040000
+        GW_OWNER = 4
+        owner = user32.GetWindow(hwnd, GW_OWNER)
+        # Owned popups/dialogs are not separate task-switcher entries unless
+        # explicitly marked as application windows.
+        if (ex_style & WS_EX_TOOLWINDOW) or (owner and not (ex_style & WS_EX_APPWINDOW)):
+            return False
+
+        GA_ROOT = 2
+        if user32.GetAncestor(hwnd, GA_ROOT) != hwnd:
+            return False
+        return True
+
     def _enumerate_windows(self):
         found = []
         current_pid = os.getpid()
@@ -85,16 +139,14 @@ class WindowSwitcher:
                 return True
             if hwnd == self._hwnd:
                 return True
+            if not self._is_real_app_window(hwnd):
+                return True
             title = self._window_title(hwnd)
             if not title:
                 return True
             pid = ctypes.c_ulong()
             user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
             if pid.value == current_pid:
-                return True
-            # Ignore tool windows such as floating utility palettes.
-            ex_style = user32.GetWindowLongW(hwnd, -20)
-            if ex_style & 0x00000080:
                 return True
             found.append((hwnd, title))
             return True
@@ -172,6 +224,13 @@ class WindowSwitcher:
         # Palm center follows hand translation and is less jittery than fingertips.
         cx = sum(points[i].x for i in (0, 5, 9, 13, 17)) / 5
         cy = sum(points[i].y for i in (0, 5, 9, 13, 17)) / 5
+
+        # Triple the effective hand movement around the center of the camera view.
+        # This lets a smaller physical movement travel across the full window grid.
+        movement_gain = 3.0
+        cx = min(1.0, max(0.0, 0.5 + (cx - 0.5) * movement_gain))
+        cy = min(1.0, max(0.0, 0.5 + (cy - 0.5) * movement_gain))
+
         col = min(self.columns - 1, max(0, int(cx * self.columns)))
         row = min(self.rows - 1, max(0, int(cy * self.rows)))
         index = min(len(self.windows) - 1, row * self.columns + col)
