@@ -275,6 +275,7 @@ class VirtualKeyboard:
         self.language = "EN"
         self.shift = False
         self.hovered_key = None
+        self.left_hovered_key = None
         self.pointer_items = {}
         self.pointer_positions = {}
         self.keys = []
@@ -421,12 +422,14 @@ class VirtualKeyboard:
         self._build_keys()
 
         for index, key in enumerate(self.keys):
-            is_hovered = index == self.hovered_key
-            fill = "#526b88" if is_hovered else "#29384a"
-            outline = "#9bb6d3" if is_hovered else "#536477"
+            right_hovered = index == self.hovered_key
+            left_hovered = index == self.left_hovered_key
+            fill = "#e2e8f0" if right_hovered else "#29384a"
+            outline = "#ffffff" if left_hovered else "#536477"
             rect = self.canvas.create_rectangle(
                 key["x1"], key["y1"], key["x2"], key["y2"],
-                fill=fill, outline=outline, width=1,
+                fill=fill, stipple="gray50" if right_hovered else "",
+                outline=outline, width=3 if left_hovered else 1,
             )
             text = self.canvas.create_text(
                 (key["x1"] + key["x2"]) // 2,
@@ -478,17 +481,23 @@ class VirtualKeyboard:
 
         next_hovered = self._key_index_at(screen_x, screen_y)
         if pointer_id == "right":
-            previous = self.hovered_key
             self.hovered_key = next_hovered
-            for index in (previous, next_hovered):
-                if index is not None and index in self.key_items:
-                    rect, _ = self.key_items[index]
-                    active = index == self.hovered_key
-                    self.canvas.itemconfigure(
-                        rect,
-                        fill="#526b88" if active else "#29384a",
-                        outline="#9bb6d3" if active else "#536477",
-                    )
+        elif pointer_id == "left":
+            self.left_hovered_key = next_hovered
+
+        # Right thumb: translucent white fill. Left thumb: white outline.
+        # Both effects are independent and can be visible on different keys
+        # (or together on the same key).
+        for index, (rect, _) in self.key_items.items():
+            right_hovered = index == self.hovered_key
+            left_hovered = index == self.left_hovered_key
+            self.canvas.itemconfigure(
+                rect,
+                fill="#e2e8f0" if right_hovered else "#29384a",
+                stipple="gray50" if right_hovered else "",
+                outline="#ffffff" if left_hovered else "#536477",
+                width=3 if left_hovered else 1,
+            )
 
     def activate_at(self, screen_x: int, screen_y: int, pointer_id: str = "right") -> bool:
         index = self._key_index_at(screen_x, screen_y)
