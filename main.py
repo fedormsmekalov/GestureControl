@@ -1,6 +1,8 @@
 import ctypes
 import json
+import math
 import sys
+import time
 from pathlib import Path
 
 import cv2
@@ -82,31 +84,56 @@ def update_mouse_controls(hand_landmarks, screen_width: int, screen_height: int,
     target_x = max(0, min(screen_width - 1, target_x))
     target_y = max(0, min(screen_height - 1, target_y))
 
-    # Low-pass filtering smooths small frame-to-frame landmark fluctuations.
-    cursor_smoothing = 0.25
+    # One Euro Filter: strong stabilization at low speed, less smoothing
+    # during deliberate movement. Unlike a fixed dead zone, it preserves
+    # small intentional movements instead of discarding them.
+    now = time.perf_counter()
     if cursor_state.get("x") is None or cursor_state.get("y") is None:
         cursor_state["x"] = target_x
         cursor_state["y"] = target_y
+        cursor_state["raw_x"] = target_x
+        cursor_state["raw_y"] = target_y
+        cursor_state["dx"] = 0.0
+        cursor_state["dy"] = 0.0
+        cursor_state["timestamp"] = now
     else:
-        cursor_state["x"] += cursor_smoothing * (target_x - cursor_state["x"])
-        cursor_state["y"] += cursor_smoothing * (target_y - cursor_state["y"])
+        dt = max(0.001, min(0.1, now - cursor_state.get("timestamp", now)))
+        derivative_cutoff = 1.0
+        min_cutoff = 1.0
+        beta = 0.015
 
-    # Ignore tiny motion: only move the OS cursor after the filtered target
-    # has shifted by more than 10 screen pixels from the last applied position.
-    movement_threshold = 10.0
-    if cursor_state.get("sent_x") is None or cursor_state.get("sent_y") is None:
-        cursor_state["sent_x"] = round(cursor_state["x"])
-        cursor_state["sent_y"] = round(cursor_state["y"])
+        def filter_alpha(cutoff: float) -> float:
+            tau = 1.0 / (2.0 * math.pi * cutoff)
+            return 1.0 / (1.0 + tau / dt)
+
+        raw_dx = (target_x - cursor_state["raw_x"]) / dt
+        raw_dy = (target_y - cursor_state["raw_y"]) / dt
+        derivative_alpha = filter_alpha(derivative_cutoff)
+        cursor_state["dx"] += derivative_alpha * (raw_dx - cursor_state["dx"])
+        cursor_state["dy"] += derivative_alpha * (raw_dy - cursor_state["dy"])
+
+        cutoff_x = min_cutoff + beta * abs(cursor_state["dx"])
+        cutoff_y = min_cutoff + beta * abs(cursor_state["dy"])
+        alpha_x = filter_alpha(cutoff_x)
+        alpha_y = filter_alpha(cutoff_y)
+        cursor_state["x"] += alpha_x * (target_x - cursor_state["x"])
+        cursor_state["y"] += alpha_y * (target_y - cursor_state["y"])
+        cursor_state["raw_x"] = target_x
+        cursor_state["raw_y"] = target_y
+        cursor_state["timestamp"] = now
+
+    # Apply every actual pixel change; no 10 px threshold, so fine movements
+    # remain available for accurate pointing.
+    filtered_x = round(cursor_state["x"])
+    filtered_y = round(cursor_state["y"])
+    if (
+        filtered_x != cursor_state.get("sent_x")
+        or filtered_y != cursor_state.get("sent_y")
+    ):
+        cursor_state["sent_x"] = filtered_x
+        cursor_state["sent_y"] = filtered_y
         if not keyboard_only:
-            ctypes.windll.user32.SetCursorPos(cursor_state["sent_x"], cursor_state["sent_y"])
-    else:
-        delta_x = cursor_state["x"] - cursor_state["sent_x"]
-        delta_y = cursor_state["y"] - cursor_state["sent_y"]
-        if (delta_x * delta_x + delta_y * delta_y) ** 0.5 > movement_threshold:
-            cursor_state["sent_x"] = round(cursor_state["x"])
-            cursor_state["sent_y"] = round(cursor_state["y"])
-            if not keyboard_only:
-                ctypes.windll.user32.SetCursorPos(cursor_state["sent_x"], cursor_state["sent_y"])
+            ctypes.windll.user32.SetCursorPos(filtered_x, filtered_y)
 
     cursor_x = cursor_state["sent_x"]
     cursor_y = cursor_state["sent_y"]
