@@ -228,6 +228,10 @@ KEYEVENTF_UNICODE = 0x0004
 INPUT_KEYBOARD = 1
 VK_BACK = 0x08
 VK_RETURN = 0x0D
+VK_LEFT = 0x25
+VK_UP = 0x26
+VK_RIGHT = 0x27
+VK_DOWN = 0x28
 
 
 class KEYBDINPUT(ctypes.Structure):
@@ -484,7 +488,23 @@ class VirtualKeyboard:
             for chars, y in rows:
                 add_row([(char, ("char", char), kw) for char in chars], y)
 
-        bottom_y = round(self.height * 0.77)
+        # Dedicated cursor-navigation row, like the arrow cluster on a desktop keyboard.
+        arrow_y = round(self.height * 0.70)
+        arrow_width = round(kw * 1.0)
+        arrow_gap = max(gap, round(kw * 0.12))
+        arrow_items = [
+            ("←", ("arrow", VK_LEFT), arrow_width),
+            ("↑", ("arrow", VK_UP), arrow_width),
+            ("↓", ("arrow", VK_DOWN), arrow_width),
+            ("→", ("arrow", VK_RIGHT), arrow_width),
+        ]
+        arrow_total = len(arrow_items) * arrow_width + (len(arrow_items) - 1) * arrow_gap
+        arrow_x = self._center_start(arrow_total)
+        for label, action, width in arrow_items:
+            self._add_key(label, action, arrow_x, arrow_y, width)
+            arrow_x += width + arrow_gap
+
+        bottom_y = round(self.height * 0.84)
         mode_label = "?123" if self.keyboard_mode == "letters" else ("ABC" if self.keyboard_mode == "symbols" else "=\\<")
         bottom = [
             (mode_label, ("mode",), round(kw * 1.15)),
@@ -643,6 +663,8 @@ class VirtualKeyboard:
             return send_keyboard_input(virtual_key=VK_BACK)
         if kind == "enter":
             return send_keyboard_input(virtual_key=VK_RETURN)
+        if kind == "arrow":
+            return send_keyboard_input(virtual_key=action[1])
         if kind == "shift":
             self.shift = not self.shift
             self._draw()
