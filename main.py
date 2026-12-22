@@ -24,6 +24,13 @@ from actions.window_control import (
 from gestures.fist import FistGesture
 from gestures.snap import FingerSnapGesture
 from gestures.v_sign import VSignGesture
+from click_tuning import (
+    MOUSE_PRESS_RATIO,
+    MOUSE_RELEASE_RATIO,
+    MOUSE_THRESHOLD_DIVISOR,
+    KEYBOARD_PRESS_RATIO,
+    KEYBOARD_RELEASE_RATIO,
+)
 
 
 ROOT_DIR = Path(__file__).resolve().parent
@@ -109,11 +116,11 @@ def update_mouse_controls(hand_landmarks, screen_width: int, screen_height: int,
     pinky_distance = ((thumb.x - pinky_tip.x) ** 2 +
                       (thumb.y - pinky_tip.y) ** 2) ** 0.5
 
-    # Slightly wider press/release ranges make pinches easier to detect.
-    press_threshold = (0.34 / 3) * hand_scale
-    release_threshold = (0.46 / 3) * hand_scale
-    keyboard_press_threshold = 0.26 * hand_scale
-    keyboard_release_threshold = 0.36 * hand_scale
+    # Values are centralized in click_tuning.py for easy sensitivity tuning.
+    press_threshold = (MOUSE_PRESS_RATIO / MOUSE_THRESHOLD_DIVISOR) * hand_scale
+    release_threshold = (MOUSE_RELEASE_RATIO / MOUSE_THRESHOLD_DIVISOR) * hand_scale
+    keyboard_press_threshold = KEYBOARD_PRESS_RATIO * hand_scale
+    keyboard_release_threshold = KEYBOARD_RELEASE_RATIO * hand_scale
 
     # A wider threshold makes typing possible without pressing the fingertips hard.
     if keyboard is not None and keyboard.visible:
