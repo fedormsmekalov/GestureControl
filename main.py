@@ -461,7 +461,6 @@ class VirtualKeyboard:
             Path(os.environ.get("APPDATA", "")) / "Microsoft/Windows/Start Menu/Programs",
             Path(os.environ.get("PROGRAMDATA", "")) / "Microsoft/Windows/Start Menu/Programs",
         ]
-        shortcut_targets = {}
         for folder in start_menu_dirs:
             if not folder.is_dir():
                 continue
@@ -699,7 +698,6 @@ class VirtualKeyboard:
             tab_x += tab_w + tab_gap
 
         if self.view == "apps":
-            self._scan_installed_apps()
             filtered_apps = self._filtered_apps()
             top = round(self.height * 0.245)
             bottom = round(self.height * 0.835)
@@ -1009,6 +1007,7 @@ class VirtualKeyboard:
             self.search_active = False
             if self.view == "apps":
                 self.apps_page = 0
+                self._scan_installed_apps()
             self.hovered_key = None
             self.left_hovered_key = None
             self._draw()
@@ -1022,6 +1021,7 @@ class VirtualKeyboard:
             self.search_active = False
             self.view = "apps"
             self.apps_page = 0
+            self._scan_installed_apps()
             self._draw()
             return True
         if kind == "launch_app":
