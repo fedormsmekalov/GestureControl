@@ -358,6 +358,7 @@ class VirtualKeyboard:
         self.search_active = False
         self._stats_last_refresh = 0.0
         self._stats_cache = {}
+        self._cpu_sample = None
         self.hovered_key = None
         self.left_hovered_key = None
         self.flash_tokens = {}
@@ -562,8 +563,8 @@ class VirtualKeyboard:
                     return (value.high << 32) | value.low
                 total = ft(kernel) + ft(user)
                 idle_value = ft(idle)
-                previous = self._stats_cache.get("_cpu_sample")
-                self._stats_cache["_cpu_sample"] = (total, idle_value)
+                previous = self._cpu_sample
+                self._cpu_sample = (total, idle_value)
                 if previous:
                     total_delta = total - previous[0]
                     idle_delta = idle_value - previous[1]
