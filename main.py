@@ -241,6 +241,19 @@ VK_RIGHT = 0x27
 VK_DOWN = 0x28
 VK_MODIFIERS = {"ctrl": 0x11, "alt": 0x12, "shift": 0x10, "win": 0x5B}
 
+def send_key_event(virtual_key: int, key_up: bool = False) -> bool:
+    """Send a single key-down or key-up event."""
+    user32 = ctypes.windll.user32
+    event = INPUT()
+    event.type = INPUT_KEYBOARD
+    event.union.ki = KEYBDINPUT(
+        virtual_key, 0, KEYEVENTF_KEYUP if key_up else 0, 0, 0
+    )
+    user32.SendInput.argtypes = [ctypes.c_uint, ctypes.POINTER(INPUT), ctypes.c_int]
+    user32.SendInput.restype = ctypes.c_uint
+    return user32.SendInput(1, ctypes.byref(event), ctypes.sizeof(INPUT)) == 1
+
+
 def send_hotkey(*virtual_keys: int) -> bool:
     """Press a key combination, releasing keys in reverse order."""
     if not virtual_keys:
@@ -460,6 +473,19 @@ class VirtualKeyboard:
             self.height,
             SWP_NOACTIVATE,
         )
+
+    def _release_modifiers(self) -> None:
+        """Release every modifier currently held by the virtual keyboard."""
+        for name in tuple(self.pending_modifiers):
+            send_key_event(VK_MODIFIERS[name], key_up=True)
+        self.pending_modifiers.clear()
+
+    def _press_with_held_modifiers(self, virtual_key: int) -> bool:
+        """Tap a key while real modifier key-down states are active, then release them."""
+        success = send_keyboard_input(virtual_key=virtual_key)
+        self._release_modifiers()
+        self._draw()
+        return success
 
     def _add_key(self, label: str, action: str, x: int, y: int, width: int):
         key = {
@@ -1086,31 +1112,34 @@ class VirtualKeyboard:
             return True
         if kind == "modifier":
             modifier = action[1]
+            virtual_key = VK_MODIFIERS[modifier]
             if modifier in self.pending_modifiers:
+                success = send_key_event(virtual_key, key_up=True)
                 self.pending_modifiers.remove(modifier)
             else:
-                self.pending_modifiers.add(modifier)
+                success = send_key_event(virtual_key, key_up=False)
+                if success:
+                    self.pending_modifiers.add(modifier)
             self._draw()
-            return True
+            return success
         if kind == "hotkey":
             names = action[1:]
-            key_map = {
-                "tab": 0x09, "f4": 0x73,
-            }
+            key_map = {"tab": 0x09, "f4": 0x73}
             key = key_map.get(names[-1], ord(names[-1].upper()) if len(names[-1]) == 1 else None)
             if key is None:
                 return False
-            modifiers = [VK_MODIFIERS[name] for name in names[:-1]]
-            success = send_hotkey(*(modifiers + [key]))
-            self.pending_modifiers.clear()
+            requested = set(names[:-1])
+            already_held = set(self.pending_modifiers)
+            temporary = [name for name in names[:-1] if name not in already_held]
+            if temporary:
+                send_hotkey(*([VK_MODIFIERS[name] for name in temporary] + [key]))
+            else:
+                send_keyboard_input(virtual_key=key)
+            self._release_modifiers()
             self._draw()
-            return success
+            return True
         if kind == "vk":
-            modifiers = [VK_MODIFIERS[name] for name in ("ctrl", "alt", "shift", "win") if name in self.pending_modifiers]
-            success = send_hotkey(*(modifiers + [action[1]])) if modifiers else send_keyboard_input(virtual_key=action[1])
-            self.pending_modifiers.clear()
-            self._draw()
-            return success
+            return self._press_with_held_modifiers(action[1])
         if kind == "search":
             self.search_active = True
             self.view = "keyboard"
@@ -1151,27 +1180,24 @@ class VirtualKeyboard:
             if self.shift or self.caps_lock or "shift" in self.pending_modifiers:
                 character = character.upper()
             if self.pending_modifiers and len(character) == 1 and character.isascii() and character.isalnum():
-                modifiers = [VK_MODIFIERS[name] for name in ("ctrl", "alt", "shift", "win") if name in self.pending_modifiers]
-                success = send_hotkey(*(modifiers + [ord(character.upper())]))
+                success = self._press_with_held_modifiers(ord(character.upper()))
+            elif self.pending_modifiers:
+                # Unicode input cannot be combined reliably with held virtual modifiers.
+                self._release_modifiers()
+                success = send_keyboard_input(key=character)
             else:
                 success = send_keyboard_input(key=character)
-            self.pending_modifiers.clear()
             # Shift behaves like a phone keyboard: one-shot capitalization.
             if self.shift:
                 self.shift = False
-            if self.pending_modifiers or self.shift:
-                self._draw()
+            self._draw()
             return success
         if kind == "backspace":
             if self.search_active:
                 self.search_query = self.search_query[:-1]
                 self._draw()
                 return True
-            modifiers = [VK_MODIFIERS[name] for name in ("ctrl", "alt", "shift", "win") if name in self.pending_modifiers]
-            success = send_hotkey(*(modifiers + [VK_BACK])) if modifiers else send_keyboard_input(virtual_key=VK_BACK)
-            self.pending_modifiers.clear()
-            self._draw()
-            return success
+            return self._press_with_held_modifiers(VK_BACK)
         if kind == "enter":
             if self.search_active:
                 self.search_active = False
@@ -1179,17 +1205,9 @@ class VirtualKeyboard:
                 self.apps_page = 0
                 self._draw()
                 return True
-            modifiers = [VK_MODIFIERS[name] for name in ("ctrl", "alt", "shift", "win") if name in self.pending_modifiers]
-            success = send_hotkey(*(modifiers + [VK_RETURN])) if modifiers else send_keyboard_input(virtual_key=VK_RETURN)
-            self.pending_modifiers.clear()
-            self._draw()
-            return success
+            return self._press_with_held_modifiers(VK_RETURN)
         if kind == "arrow":
-            modifiers = [VK_MODIFIERS[name] for name in ("ctrl", "alt", "shift", "win") if name in self.pending_modifiers]
-            success = send_hotkey(*(modifiers + [action[1]])) if modifiers else send_keyboard_input(virtual_key=action[1])
-            self.pending_modifiers.clear()
-            self._draw()
-            return success
+            return self._press_with_held_modifiers(action[1])
         if kind == "shift":
             self.shift = not self.shift
             self._draw()
@@ -1212,6 +1230,7 @@ class VirtualKeyboard:
 
     def toggle(self) -> None:
         if self.visible:
+            self._release_modifiers()
             self.root.withdraw()
             self.visible = False
             self.hovered_key = None
@@ -1242,6 +1261,7 @@ class VirtualKeyboard:
             self.visible = False
 
     def close(self) -> None:
+        self._release_modifiers()
         try:
             self.root.destroy()
         except tk.TclError:
