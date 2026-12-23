@@ -239,6 +239,28 @@ VK_LEFT = 0x25
 VK_UP = 0x26
 VK_RIGHT = 0x27
 VK_DOWN = 0x28
+VK_MODIFIERS = {"ctrl": 0x11, "alt": 0x12, "shift": 0x10, "win": 0x5B}
+
+def send_hotkey(*virtual_keys: int) -> bool:
+    """Press a key combination, releasing keys in reverse order."""
+    if not virtual_keys:
+        return False
+    user32 = ctypes.windll.user32
+    events = (INPUT * (len(virtual_keys) * 2))()
+    count = 0
+    for vk in virtual_keys:
+        events[count].type = INPUT_KEYBOARD
+        events[count].union.ki = KEYBDINPUT(vk, 0, 0, 0, 0)
+        count += 1
+    for vk in reversed(virtual_keys):
+        events[count].type = INPUT_KEYBOARD
+        events[count].union.ki = KEYBDINPUT(vk, 0, KEYEVENTF_KEYUP, 0, 0)
+        count += 1
+    user32.SendInput.argtypes = [ctypes.c_uint, ctypes.POINTER(INPUT), ctypes.c_int]
+    user32.SendInput.restype = ctypes.c_uint
+    return user32.SendInput(count, events, ctypes.sizeof(INPUT)) == count
+
+
 
 
 class KEYBDINPUT(ctypes.Structure):
@@ -357,6 +379,7 @@ class VirtualKeyboard:
         self.shift = False
         self.caps_lock = False
         self.keyboard_mode = "letters"  # letters, numbers, symbols
+        self.pending_modifiers = set()
         self.view = "keyboard"  # keyboard or apps
         self.apps = []
         self.apps_page = 0
@@ -681,7 +704,10 @@ class VirtualKeyboard:
 
         # Never show a tab for the view that is already open.
         if self.view == "keyboard":
-            tabs = [("▦  ПРИЛОЖЕНИЯ", ("tab", "apps"))]
+            tabs = [
+                ("▦  ПРИЛОЖЕНИЯ", ("tab", "apps")),
+                ("⌘  ГОРЯЧИЕ КЛАВИШИ", ("tab", "shortcuts")),
+            ]
         elif self.view == "apps":
             tabs = [("⌨  КЛАВИАТУРА", ("tab", "keyboard"))]
         else:
@@ -692,6 +718,48 @@ class VirtualKeyboard:
                 "x1": tab_x, "y1": tab_y, "x2": tab_x + tab_w, "y2": tab_y + tab_h,
             })
             tab_x += tab_w + tab_gap
+
+        if self.view == "shortcuts":
+            shortcuts = [
+                ("CTRL", ("modifier", "ctrl")), ("ALT", ("modifier", "alt")),
+                ("SHIFT", ("modifier", "shift")), ("WIN", ("modifier", "win")),
+                ("CTRL + C", ("hotkey", "ctrl", "c")), ("CTRL + V", ("hotkey", "ctrl", "v")),
+                ("CTRL + X", ("hotkey", "ctrl", "x")), ("CTRL + Z", ("hotkey", "ctrl", "z")),
+                ("CTRL + A", ("hotkey", "ctrl", "a")), ("CTRL + S", ("hotkey", "ctrl", "s")),
+                ("CTRL + F", ("hotkey", "ctrl", "f")), ("CTRL + T", ("hotkey", "ctrl", "t")),
+                ("ALT + TAB", ("hotkey", "alt", "tab")), ("ALT + F4", ("hotkey", "alt", "f4")),
+                ("WIN + D", ("hotkey", "win", "d")), ("WIN + E", ("hotkey", "win", "e")),
+                ("WIN + R", ("hotkey", "win", "r")), ("WIN + L", ("hotkey", "win", "l")),
+                ("ESC", ("vk", 0x1B)), ("TAB", ("vk", 0x09)),
+                ("DELETE", ("vk", 0x2E)), ("HOME", ("vk", 0x24)),
+                ("END", ("vk", 0x23)), ("PGUP", ("vk", 0x21)),
+                ("PGDN", ("vk", 0x22)), ("INSERT", ("vk", 0x2D)),
+                ("F1", ("vk", 0x70)), ("F2", ("vk", 0x71)),
+                ("F3", ("vk", 0x72)), ("F4", ("vk", 0x73)),
+                ("F5", ("vk", 0x74)), ("F6", ("vk", 0x75)),
+                ("F7", ("vk", 0x76)), ("F8", ("vk", 0x77)),
+                ("F9", ("vk", 0x78)), ("F10", ("vk", 0x79)),
+                ("F11", ("vk", 0x7A)), ("F12", ("vk", 0x7B)),
+                ("PRTSC", ("vk", 0x2C)), ("CAPS", ("vk", 0x14)),
+            ]
+            columns = 6
+            margin = round(self.width * 0.035)
+            top = round(self.height * 0.17)
+            bottom = round(self.height * 0.92)
+            gap_x = max(7, round(self.width * 0.012))
+            gap_y = max(6, round(self.height * 0.014))
+            cell_w = (self.width - 2 * margin - (columns - 1) * gap_x) // columns
+            rows_count = (len(shortcuts) + columns - 1) // columns
+            cell_h = (bottom - top - (rows_count - 1) * gap_y) // rows_count
+            for i, (label, action) in enumerate(shortcuts):
+                row, col = divmod(i, columns)
+                x = margin + col * (cell_w + gap_x)
+                y = top + row * (cell_h + gap_y)
+                self.keys.append({
+                    "label": label, "action": action,
+                    "x1": x, "y1": y, "x2": x + cell_w, "y2": y + cell_h,
+                })
+            return
 
         if self.view == "apps":
             filtered_apps = self._filtered_apps()
@@ -1000,6 +1068,7 @@ class VirtualKeyboard:
 
         if kind == "tab":
             self.view = action[1]
+            self.pending_modifiers.clear()
             self.search_active = False
             if self.view == "apps":
                 self.apps_page = 0
@@ -1008,6 +1077,33 @@ class VirtualKeyboard:
             self.left_hovered_key = None
             self._draw()
             return True
+        if kind == "modifier":
+            modifier = action[1]
+            if modifier in self.pending_modifiers:
+                self.pending_modifiers.remove(modifier)
+            else:
+                self.pending_modifiers.add(modifier)
+            self._draw()
+            return True
+        if kind == "hotkey":
+            names = action[1:]
+            key_map = {
+                "tab": 0x09, "f4": 0x73,
+            }
+            key = key_map.get(names[-1], ord(names[-1].upper()) if len(names[-1]) == 1 else None)
+            if key is None:
+                return False
+            modifiers = [VK_MODIFIERS[name] for name in names[:-1]]
+            success = send_hotkey(*(modifiers + [key]))
+            self.pending_modifiers.clear()
+            self._draw()
+            return success
+        if kind == "vk":
+            modifiers = [VK_MODIFIERS[name] for name in ("ctrl", "alt", "shift", "win") if name in self.pending_modifiers]
+            success = send_hotkey(*(modifiers + [action[1]])) if modifiers else send_keyboard_input(virtual_key=action[1])
+            self.pending_modifiers.clear()
+            self._draw()
+            return success
         if kind == "search":
             self.search_active = True
             self.view = "keyboard"
