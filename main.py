@@ -1141,12 +1141,18 @@ class VirtualKeyboard:
                     self.shift = False
                 self._draw()
                 return True
-            if self.shift or self.caps_lock:
+            if self.shift or self.caps_lock or "shift" in self.pending_modifiers:
                 character = character.upper()
-            success = send_keyboard_input(key=character)
+            if self.pending_modifiers and len(character) == 1 and character.isascii() and character.isalnum():
+                modifiers = [VK_MODIFIERS[name] for name in ("ctrl", "alt", "shift", "win") if name in self.pending_modifiers]
+                success = send_hotkey(*(modifiers + [ord(character.upper())]))
+            else:
+                success = send_keyboard_input(key=character)
+            self.pending_modifiers.clear()
             # Shift behaves like a phone keyboard: one-shot capitalization.
             if self.shift:
                 self.shift = False
+            if self.pending_modifiers or self.shift:
                 self._draw()
             return success
         if kind == "backspace":
@@ -1154,7 +1160,11 @@ class VirtualKeyboard:
                 self.search_query = self.search_query[:-1]
                 self._draw()
                 return True
-            return send_keyboard_input(virtual_key=VK_BACK)
+            modifiers = [VK_MODIFIERS[name] for name in ("ctrl", "alt", "shift", "win") if name in self.pending_modifiers]
+            success = send_hotkey(*(modifiers + [VK_BACK])) if modifiers else send_keyboard_input(virtual_key=VK_BACK)
+            self.pending_modifiers.clear()
+            self._draw()
+            return success
         if kind == "enter":
             if self.search_active:
                 self.search_active = False
@@ -1162,9 +1172,17 @@ class VirtualKeyboard:
                 self.apps_page = 0
                 self._draw()
                 return True
-            return send_keyboard_input(virtual_key=VK_RETURN)
+            modifiers = [VK_MODIFIERS[name] for name in ("ctrl", "alt", "shift", "win") if name in self.pending_modifiers]
+            success = send_hotkey(*(modifiers + [VK_RETURN])) if modifiers else send_keyboard_input(virtual_key=VK_RETURN)
+            self.pending_modifiers.clear()
+            self._draw()
+            return success
         if kind == "arrow":
-            return send_keyboard_input(virtual_key=action[1])
+            modifiers = [VK_MODIFIERS[name] for name in ("ctrl", "alt", "shift", "win") if name in self.pending_modifiers]
+            success = send_hotkey(*(modifiers + [action[1]])) if modifiers else send_keyboard_input(virtual_key=action[1])
+            self.pending_modifiers.clear()
+            self._draw()
+            return success
         if kind == "shift":
             self.shift = not self.shift
             self._draw()
