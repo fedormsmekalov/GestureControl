@@ -730,12 +730,7 @@ class VirtualKeyboard:
 
         # Never show a tab for the view that is already open.
         if self.view == "keyboard":
-            tabs = [
-                ("▦  ПРИЛОЖЕНИЯ", ("tab", "apps")),
-                ("⌘  ГОРЯЧИЕ КЛАВИШИ", ("tab", "shortcuts")),
-            ]
-        elif self.view == "apps":
-            tabs = [("⌨  КЛАВИАТУРА", ("tab", "keyboard"))]
+            tabs = [("▦  ПРИЛОЖЕНИЯ", ("tab", "apps"))]
         else:
             tabs = [("⌨  КЛАВИАТУРА", ("tab", "keyboard"))]
         for label, action in tabs:
@@ -744,48 +739,6 @@ class VirtualKeyboard:
                 "x1": tab_x, "y1": tab_y, "x2": tab_x + tab_w, "y2": tab_y + tab_h,
             })
             tab_x += tab_w + tab_gap
-
-        if self.view == "shortcuts":
-            shortcuts = [
-                ("CTRL", ("modifier", "ctrl")), ("ALT", ("modifier", "alt")),
-                ("SHIFT", ("modifier", "shift")), ("WIN", ("modifier", "win")),
-                ("CTRL + C", ("hotkey", "ctrl", "c")), ("CTRL + V", ("hotkey", "ctrl", "v")),
-                ("CTRL + X", ("hotkey", "ctrl", "x")), ("CTRL + Z", ("hotkey", "ctrl", "z")),
-                ("CTRL + A", ("hotkey", "ctrl", "a")), ("CTRL + S", ("hotkey", "ctrl", "s")),
-                ("CTRL + F", ("hotkey", "ctrl", "f")), ("CTRL + T", ("hotkey", "ctrl", "t")),
-                ("ALT + TAB", ("hotkey", "alt", "tab")), ("ALT + F4", ("hotkey", "alt", "f4")),
-                ("WIN + D", ("hotkey", "win", "d")), ("WIN + E", ("hotkey", "win", "e")),
-                ("WIN + R", ("hotkey", "win", "r")), ("WIN + L", ("hotkey", "win", "l")),
-                ("ESC", ("vk", 0x1B)), ("TAB", ("vk", 0x09)),
-                ("DELETE", ("vk", 0x2E)), ("HOME", ("vk", 0x24)),
-                ("END", ("vk", 0x23)), ("PGUP", ("vk", 0x21)),
-                ("PGDN", ("vk", 0x22)), ("INSERT", ("vk", 0x2D)),
-                ("F1", ("vk", 0x70)), ("F2", ("vk", 0x71)),
-                ("F3", ("vk", 0x72)), ("F4", ("vk", 0x73)),
-                ("F5", ("vk", 0x74)), ("F6", ("vk", 0x75)),
-                ("F7", ("vk", 0x76)), ("F8", ("vk", 0x77)),
-                ("F9", ("vk", 0x78)), ("F10", ("vk", 0x79)),
-                ("F11", ("vk", 0x7A)), ("F12", ("vk", 0x7B)),
-                ("PRTSC", ("vk", 0x2C)), ("CAPS", ("vk", 0x14)),
-            ]
-            columns = 6
-            margin = round(self.width * 0.035)
-            top = round(self.height * 0.17)
-            bottom = round(self.height * 0.92)
-            gap_x = max(7, round(self.width * 0.012))
-            gap_y = max(6, round(self.height * 0.014))
-            cell_w = (self.width - 2 * margin - (columns - 1) * gap_x) // columns
-            rows_count = (len(shortcuts) + columns - 1) // columns
-            cell_h = (bottom - top - (rows_count - 1) * gap_y) // rows_count
-            for i, (label, action) in enumerate(shortcuts):
-                row, col = divmod(i, columns)
-                x = margin + col * (cell_w + gap_x)
-                y = top + row * (cell_h + gap_y)
-                self.keys.append({
-                    "label": label, "action": action,
-                    "x1": x, "y1": y, "x2": x + cell_w, "y2": y + cell_h,
-                })
-            return
 
         if self.view == "apps":
             filtered_apps = self._filtered_apps()
@@ -881,7 +834,7 @@ class VirtualKeyboard:
             for row_index, chars in enumerate(chars_rows):
                 items = []
                 if row_index == 2:
-                    items.append(("⇧", ("shift",), round(kw * 1.25)))
+                    items.append(("⇧", ("modifier", "shift"), round(kw * 1.25)))
                 for char in chars:
                     upper = self.shift or self.caps_lock
                     label = char.upper() if upper else char
@@ -902,6 +855,9 @@ class VirtualKeyboard:
         arrow_width = round(kw * 1.0)
         arrow_gap = max(gap, round(kw * 0.12))
         arrow_items = [
+            ("CTRL", ("modifier", "ctrl"), round(kw * 1.05)),
+            ("WIN", ("modifier", "win"), round(kw * 1.05)),
+            ("ALT", ("modifier", "alt"), round(kw * 1.05)),
             ("←", ("arrow", VK_LEFT), arrow_width), ("↑", ("arrow", VK_UP), arrow_width),
             ("↓", ("arrow", VK_DOWN), arrow_width), ("→", ("arrow", VK_RIGHT), arrow_width),
         ]
@@ -1186,7 +1142,6 @@ class VirtualKeyboard:
                 success = send_keyboard_input(key=character)
             else:
                 success = send_keyboard_input(key=character)
-            # Shift behaves like a phone keyboard: one-shot capitalization.
             if self.shift:
                 self.shift = False
             self._draw()
@@ -1207,10 +1162,6 @@ class VirtualKeyboard:
             return self._press_with_held_modifiers(VK_RETURN)
         if kind == "arrow":
             return self._press_with_held_modifiers(action[1])
-        if kind == "shift":
-            self.shift = not self.shift
-            self._draw()
-            return True
         if kind == "mode":
             if self.keyboard_mode == "letters":
                 self.keyboard_mode = "numbers"
