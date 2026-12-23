@@ -858,6 +858,7 @@ class VirtualKeyboard:
             ("CTRL", ("modifier", "ctrl"), round(kw * 1.05)),
             ("WIN", ("modifier", "win"), round(kw * 1.05)),
             ("ALT", ("modifier", "alt"), round(kw * 1.05)),
+            ("TAB", ("vk", 0x09), round(kw * 1.05)),
             ("←", ("arrow", VK_LEFT), arrow_width), ("↑", ("arrow", VK_UP), arrow_width),
             ("↓", ("arrow", VK_DOWN), arrow_width), ("→", ("arrow", VK_RIGHT), arrow_width),
         ]
