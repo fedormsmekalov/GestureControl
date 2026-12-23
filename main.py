@@ -1100,8 +1100,8 @@ class VirtualKeyboard:
         self._flash_key(index)
 
         if kind == "tab":
+            self._release_modifiers()
             self.view = action[1]
-            self.pending_modifiers.clear()
             self.search_active = False
             if self.view == "apps":
                 self.apps_page = 0
@@ -1128,7 +1128,6 @@ class VirtualKeyboard:
             key = key_map.get(names[-1], ord(names[-1].upper()) if len(names[-1]) == 1 else None)
             if key is None:
                 return False
-            requested = set(names[:-1])
             already_held = set(self.pending_modifiers)
             temporary = [name for name in names[:-1] if name not in already_held]
             if temporary:
