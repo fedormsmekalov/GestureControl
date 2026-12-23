@@ -413,6 +413,44 @@ class VirtualKeyboard:
         self.root.withdraw()
         self.root.overrideredirect(True)
         self.root.configure(bg=self.WINDOW_COLOR)
+
+        # Independent click-through overlay for the left-hand cursor.
+        self.pointer_window = tk.Toplevel(self.root)
+        self.pointer_window.overrideredirect(True)
+        self.pointer_window.attributes("-topmost", True)
+        self.pointer_window.configure(bg="#010203")
+        try:
+            self.pointer_window.attributes("-transparentcolor", "#010203")
+        except tk.TclError:
+            pass
+        self.pointer_canvas = tk.Canvas(
+            self.pointer_window, width=28, height=28,
+            bg="#010203", highlightthickness=0, bd=0,
+        )
+        self.pointer_canvas.pack()
+        self.pointer_canvas.create_oval(
+            5, 5, 23, 23, fill="#ffcf5a", outline="white", width=2,
+        )
+        self.pointer_window.geometry("28x28+0+0")
+        self.pointer_window.withdraw()
+        self.pointer_window.update_idletasks()
+        try:
+            hwnd = self.pointer_window.winfo_id()
+            GWL_EXSTYLE = -20
+            WS_EX_LAYERED = 0x00080000
+            WS_EX_TRANSPARENT = 0x00000020
+            WS_EX_TOOLWINDOW = 0x00000080
+            WS_EX_NOACTIVATE = 0x08000000
+            get_style = getattr(ctypes.windll.user32, "GetWindowLongPtrW", ctypes.windll.user32.GetWindowLongW)
+            set_style = getattr(ctypes.windll.user32, "SetWindowLongPtrW", ctypes.windll.user32.SetWindowLongW)
+            get_style.restype = ctypes.c_ssize_t
+            get_style.argtypes = [ctypes.c_void_p, ctypes.c_int]
+            set_style.restype = ctypes.c_ssize_t
+            set_style.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_ssize_t]
+            style = get_style(hwnd, GWL_EXSTYLE)
+            set_style(hwnd, GWL_EXSTYLE, style | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE)
+        except Exception:
+            pass
         self.root.attributes("-topmost", True)
         self.root.attributes("-alpha", 0.62)
 
@@ -981,24 +1019,20 @@ class VirtualKeyboard:
         return None
 
     def update_pointer(self, screen_x: int, screen_y: int, pointer_id: str = "right") -> None:
+        if pointer_id == "left":
+            pointer_x = round(screen_x * self.scale_x) - 14
+            pointer_y = round(screen_y * self.scale_y) - 14
+            self.pointer_window.geometry(f"28x28+{pointer_x}+{pointer_y}")
+            if not self.pointer_window.winfo_viewable():
+                self.pointer_window.deiconify()
+                self.pointer_window.lift()
+            if not self.visible:
+                return
+
         if not self.visible:
             return
         px, py = self._to_canvas_point(screen_x, screen_y)
         self.pointer_positions[pointer_id] = (px, py)
-
-        # The right hand uses the real Windows cursor. Only the left hand
-        # needs a separately rendered pointer on the virtual keyboard.
-        if pointer_id == "left":
-            if pointer_id not in self.pointer_items:
-                self.pointer_items[pointer_id] = self.canvas.create_oval(
-                    px - 8, py - 8, px + 8, py + 8,
-                    fill="#ffcf5a", outline="white", width=2,
-                )
-            else:
-                self.canvas.coords(
-                    self.pointer_items[pointer_id],
-                    px - 8, py - 8, px + 8, py + 8,
-                )
 
         next_hovered = self._key_index_at(screen_x, screen_y)
         if pointer_id == "right":
@@ -1019,6 +1053,12 @@ class VirtualKeyboard:
                 outline="#ffffff" if left_hovered else "#536477",
                 width=3 if left_hovered else 1,
             )
+
+    def hide_left_pointer(self) -> None:
+        try:
+            self.pointer_window.withdraw()
+        except tk.TclError:
+            pass
 
     def _flash_key(self, index: int) -> None:
         """Briefly flash an activated key green."""
@@ -1214,6 +1254,10 @@ class VirtualKeyboard:
     def close(self) -> None:
         self._release_modifiers()
         try:
+            self.pointer_window.destroy()
+        except tk.TclError:
+            pass
+        try:
             self.root.destroy()
         except tk.TclError:
             pass
@@ -1291,6 +1335,11 @@ def main() -> None:
                         handedness = results.multi_handedness[hand_index].classification[0].label
                         if handedness == "Left":
                             left_hand_present = True
+                            thumb = hand_landmarks.landmark[4]
+                            left_x = int(max(0, min(screen_width - 1, (0.5 + (thumb.x - 0.5) * 2.0) * screen_width)))
+                            left_y = int(max(0, min(screen_height - 1, (0.5 + (thumb.y - 0.5) * 2.0) * screen_height)))
+                            if keyboard is not None:
+                                keyboard.update_pointer(left_x, left_y, "left")
                             # The virtual keyboard has priority: the left fist
                             # cannot open or operate the window picker while it is visible.
                             if keyboard is not None and keyboard.visible:
@@ -1335,6 +1384,8 @@ def main() -> None:
                             )
 
                 if not left_hand_present:
+                    if keyboard is not None:
+                        keyboard.hide_left_pointer()
                     left_fist_gesture.reset()
                     if window_switcher is not None and window_switcher.visible:
                         # Losing tracking must never accidentally confirm a window.
