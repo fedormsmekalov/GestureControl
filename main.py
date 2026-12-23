@@ -919,7 +919,14 @@ class VirtualKeyboard:
             right_hovered = index == self.hovered_key
             left_hovered = index == self.left_hovered_key
             selected_tab = key["action"][0] == "tab" and key["action"][1] == self.view
-            fill = "#35d05b" if index in self.flash_tokens else ("#e2e8f0" if right_hovered else ("#405a73" if selected_tab else "#29384a"))
+            selected_modifier = (
+                key["action"][0] == "modifier"
+                and key["action"][1] in self.pending_modifiers
+            )
+            fill = "#35d05b" if index in self.flash_tokens else (
+                "#e2e8f0" if right_hovered else
+                ("#416b55" if selected_modifier else ("#405a73" if selected_tab else "#29384a"))
+            )
             outline = "#ffffff" if left_hovered else "#536477"
             rect = self.canvas.create_rectangle(
                 key["x1"], key["y1"], key["x2"], key["y2"],
