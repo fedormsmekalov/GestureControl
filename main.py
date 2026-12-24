@@ -46,6 +46,61 @@ MOUSEEVENTF_LEFTDOWN = 0x0002
 MOUSEEVENTF_LEFTUP = 0x0004
 MOUSEEVENTF_RIGHTDOWN = 0x0008
 MOUSEEVENTF_RIGHTUP = 0x0010
+MOUSEEVENTF_WHEEL = 0x0800
+WHEEL_DELTA = 120
+
+
+def update_scroll_gesture(hand_landmarks, state: dict) -> str | None:
+    """Scroll once for a stable right-hand thumbs-up/down pose."""
+    points = hand_landmarks.landmark
+    wrist = points[0]
+    thumb_ip = points[3]
+    thumb_tip = points[4]
+
+    def distance_from_wrist(point) -> float:
+        return math.hypot(point.x - wrist.x, point.y - wrist.y)
+
+    # The four non-thumb fingers must be curled toward the palm.
+    curled = all(
+        distance_from_wrist(points[tip]) < distance_from_wrist(points[pip]) * 0.96
+        for tip, pip in ((8, 6), (12, 10), (16, 14), (20, 18))
+    )
+    thumb_extended = (
+        distance_from_wrist(thumb_tip)
+        > distance_from_wrist(thumb_ip) * 1.12
+    )
+
+    direction = None
+    vertical_delta = thumb_ip.y - thumb_tip.y
+    if curled and thumb_extended:
+        if vertical_delta > 0.045:
+            direction = "up"
+        elif vertical_delta < -0.045:
+            direction = "down"
+
+    if direction is None:
+        state["candidate"] = None
+        state["frames"] = 0
+        state["latched"] = False
+        return None
+
+    if state.get("latched"):
+        return None
+
+    if state.get("candidate") == direction:
+        state["frames"] = state.get("frames", 0) + 1
+    else:
+        state["candidate"] = direction
+        state["frames"] = 1
+
+    # Require several consecutive frames to suppress accidental triggers.
+    if state["frames"] < 5:
+        return None
+
+    delta = WHEEL_DELTA * 3 * (1 if direction == "up" else -1)
+    ctypes.windll.user32.mouse_event(MOUSEEVENTF_WHEEL, 0, 0, delta, 0)
+    state["latched"] = True
+    return direction
 
 
 def update_mouse_controls(hand_landmarks, screen_width: int, screen_height: int,
@@ -1310,6 +1365,7 @@ def main() -> None:
     left_keyboard_state = {"left": False, "right": False, "key_pinch": False}
     cursor_state = {"x": None, "y": None}
     left_cursor_state = {"x": None, "y": None}
+    scroll_gesture_state = {"candidate": None, "frames": 0, "latched": False}
     try:
         keyboard = VirtualKeyboard(screen_width, screen_height)
         print("Виртуальная клавиатура инициализирована. Нажмите K в окне камеры для проверки.")
@@ -1392,6 +1448,21 @@ def main() -> None:
                                 pointer_id="right",
                             )
                             snap_detected = snap_gesture.detect(hand_landmarks)
+                            if not (keyboard is not None and keyboard.visible) and not (
+                                window_switcher is not None and window_switcher.visible
+                            ):
+                                scroll_direction = update_scroll_gesture(
+                                    hand_landmarks, scroll_gesture_state
+                                )
+                                if scroll_direction:
+                                    print(
+                                        "Прокрутка вверх." if scroll_direction == "up"
+                                        else "Прокрутка вниз."
+                                    )
+                            else:
+                                scroll_gesture_state.update(
+                                    candidate=None, frames=0, latched=False
+                                )
 
                         if display_config["show_landmarks"]:
                             mp_drawing.draw_landmarks(
