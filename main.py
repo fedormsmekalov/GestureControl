@@ -51,7 +51,7 @@ WHEEL_DELTA = 120
 
 
 def update_scroll_gesture(hand_landmarks, state: dict) -> str | None:
-    """Scroll once for a stable right-hand thumbs-up/down pose."""
+    """Scroll continuously while a stable thumbs-up/down pose is held."""
     points = hand_landmarks.landmark
     wrist = points[0]
     thumb_ip = points[3]
@@ -78,28 +78,49 @@ def update_scroll_gesture(hand_landmarks, state: dict) -> str | None:
         elif vertical_delta < -0.045:
             direction = "down"
 
+    now = time.perf_counter()
     if direction is None:
-        state["candidate"] = None
-        state["frames"] = 0
-        state["latched"] = False
-        return None
-
-    if state.get("latched"):
+        state.update(
+            candidate=None, frames=0, direction=None,
+            started_at=None, last_time=None, wheel_remainder=0.0,
+        )
         return None
 
     if state.get("candidate") == direction:
         state["frames"] = state.get("frames", 0) + 1
     else:
-        state["candidate"] = direction
-        state["frames"] = 1
+        state.update(
+            candidate=direction, frames=1, direction=None,
+            started_at=None, last_time=None, wheel_remainder=0.0,
+        )
 
-    # Require several consecutive frames to suppress accidental triggers.
+    # A short confirmation period filters accidental poses.
     if state["frames"] < 5:
         return None
 
-    delta = WHEEL_DELTA * 3 * (1 if direction == "up" else -1)
-    ctypes.windll.user32.mouse_event(MOUSEEVENTF_WHEEL, 0, 0, delta, 0)
-    state["latched"] = True
+    if state.get("started_at") is None:
+        state["started_at"] = now
+        state["last_time"] = now
+        state["direction"] = direction
+        return direction
+
+    dt = max(0.0, min(0.05, now - state["last_time"]))
+    held_for = max(0.0, now - state["started_at"])
+    state["last_time"] = now
+
+    # Accelerate smoothly from 2.5 to 18 wheel notches per second.
+    acceleration_time = 3.0
+    progress = min(1.0, held_for / acceleration_time)
+    notches_per_second = 2.5 + 15.5 * progress
+    wheel_units = notches_per_second * WHEEL_DELTA * dt
+    wheel_units += state.get("wheel_remainder", 0.0)
+    whole_units = int(wheel_units)
+    state["wheel_remainder"] = wheel_units - whole_units
+
+    if whole_units:
+        delta = whole_units if direction == "up" else -whole_units
+        ctypes.windll.user32.mouse_event(MOUSEEVENTF_WHEEL, 0, 0, delta, 0)
+
     return direction
 
 
@@ -1365,7 +1386,10 @@ def main() -> None:
     left_keyboard_state = {"left": False, "right": False, "key_pinch": False}
     cursor_state = {"x": None, "y": None}
     left_cursor_state = {"x": None, "y": None}
-    scroll_gesture_state = {"candidate": None, "frames": 0, "latched": False}
+    scroll_gesture_state = {
+        "candidate": None, "frames": 0, "direction": None,
+        "started_at": None, "last_time": None, "wheel_remainder": 0.0,
+    }
     try:
         keyboard = VirtualKeyboard(screen_width, screen_height)
         print("Виртуальная клавиатура инициализирована. Нажмите K в окне камеры для проверки.")
@@ -1461,7 +1485,8 @@ def main() -> None:
                                     )
                             else:
                                 scroll_gesture_state.update(
-                                    candidate=None, frames=0, latched=False
+                                    candidate=None, frames=0, direction=None,
+                                    started_at=None, last_time=None, wheel_remainder=0.0,
                                 )
 
                         if display_config["show_landmarks"]:
@@ -1470,6 +1495,12 @@ def main() -> None:
                                 hand_landmarks,
                                 mp_hands.HAND_CONNECTIONS,
                             )
+
+                if not right_hand_present:
+                    scroll_gesture_state.update(
+                        candidate=None, frames=0, direction=None,
+                        started_at=None, last_time=None, wheel_remainder=0.0,
+                    )
 
                 if not left_hand_present:
                     if keyboard is not None:
