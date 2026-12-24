@@ -8,8 +8,8 @@ import cv2
 from core.config import load_config
 from vision.camera import open_camera, prepare_frame
 from vision.hand_tracking import create_hand_tracker
-from gestures.snap import FingerSnapGesture
-from gestures.fist import FistGesture
+from gestures.snap import detect_finger_snap
+from gestures.fist import update_fist_gesture, reset_fist_gesture
 from gestures.scroll import update_scroll_gesture
 from actions.window_switcher import WindowSwitcher
 from ui.virtual_keyboard import VirtualKeyboard
@@ -26,8 +26,8 @@ def main() -> None:
     camera_config = config["camera"]
     display_config = config["display"]
     detection_config = config["detection"]
-    snap_gesture = FingerSnapGesture()
-    left_fist_gesture = FistGesture()
+    snap_state = {}
+    left_fist_state = {"closed": False, "fist_frames": 0, "open_frames": 0}
 
     camera = open_camera(camera_config)
     if camera is None:
@@ -89,7 +89,7 @@ def main() -> None:
                             # The virtual keyboard has priority: the left fist
                             # cannot open or operate the window picker while it is visible.
                             if keyboard is not None and keyboard.visible:
-                                left_fist_gesture.reset()
+                                reset_fist_gesture(left_fist_state)
                                 if window_switcher is not None and window_switcher.visible:
                                     window_switcher.cancel()
                                 update_mouse_controls(
@@ -103,9 +103,9 @@ def main() -> None:
                                     pointer_id="left",
                                 )
                             else:
-                                fist_event = left_fist_gesture.update(hand_landmarks)
+                                fist_event = update_fist_gesture(hand_landmarks, left_fist_state)
                                 if window_switcher is not None and window_switcher.visible:
-                                    if left_fist_gesture.closed:
+                                    if left_fist_state["closed"]:
                                         window_switcher.update_selection(hand_landmarks)
                         elif handedness == "Right":
                             # Cursor, clicks, keyboard toggle and finger snap use the right hand.
@@ -120,7 +120,7 @@ def main() -> None:
                                 keyboard_only=False,
                                 pointer_id="right",
                             )
-                            snap_detected = snap_gesture.detect(hand_landmarks)
+                            snap_detected = detect_finger_snap(hand_landmarks, snap_state)
                             if not (keyboard is not None and keyboard.visible) and not (
                                 window_switcher is not None and window_switcher.visible
                             ):
@@ -154,7 +154,7 @@ def main() -> None:
                 if not left_hand_present:
                     if keyboard is not None:
                         keyboard.hide_left_pointer()
-                    left_fist_gesture.reset()
+                    reset_fist_gesture(left_fist_state)
                     if window_switcher is not None and window_switcher.visible:
                         # Losing tracking must never accidentally confirm a window.
                         window_switcher.cancel()
