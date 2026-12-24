@@ -5,6 +5,7 @@ import json
 import math
 import os
 import subprocess
+import struct
 import shutil
 import textwrap
 import sys
