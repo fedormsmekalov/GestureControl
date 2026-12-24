@@ -74,8 +74,7 @@ class WindowSwitcher:
         style = user32.GetWindowLongW(self._hwnd, GWL_EXSTYLE)
         user32.SetWindowLongW(self._hwnd, GWL_EXSTYLE, style | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE)
 
-    @staticmethod
-    def _window_title(hwnd):
+    def _window_title(self, hwnd):
         length = user32.GetWindowTextLengthW(hwnd)
         if length <= 0:
             return ""
@@ -83,8 +82,7 @@ class WindowSwitcher:
         user32.GetWindowTextW(hwnd, buf, length + 1)
         return buf.value.strip()
 
-    @staticmethod
-    def _window_class(hwnd):
+    def _window_class(self, hwnd):
         buf = ctypes.create_unicode_buffer(256)
         user32.GetClassNameW(hwnd, buf, len(buf))
         return buf.value
