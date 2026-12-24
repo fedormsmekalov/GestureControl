@@ -475,7 +475,6 @@ class VirtualKeyboard:
         self.apps_per_page = 25
         self.search_query = ""
         self.search_active = False
-        self.app_sort_mode = "usage"
         self._usage_counts = {}
         self.hovered_key = None
         self.left_hovered_key = None
@@ -817,18 +816,16 @@ class VirtualKeyboard:
             apps = [app for app in apps
                     if query in app["name"].casefold()
                     or any(query in alias for alias in app.get("aliases", ()))]
-        if self.app_sort_mode == "usage":
-            usage = {id(app): self._app_usage_stats(app) for app in apps}
-            return sorted(
-                apps,
-                key=lambda app: (
-                    -usage[id(app)][0],
-                    -usage[id(app)][1],
-                    -usage[id(app)][2],
-                    app["name"].casefold(),
-                ),
-            )
-        return sorted(apps, key=lambda app: app["name"].casefold())
+        usage = {id(app): self._app_usage_stats(app) for app in apps}
+        return sorted(
+            apps,
+            key=lambda app: (
+                -usage[id(app)][0],
+                -usage[id(app)][1],
+                -usage[id(app)][2],
+                app["name"].casefold(),
+            ),
+        )
 
     def _build_keys(self) -> None:
         """Build the active keyboard or installed-app view."""
@@ -899,13 +896,6 @@ class VirtualKeyboard:
             nav_y = round(self.height * 0.88)
             nav_h = max(38, round(self.height * 0.07))
             nav_w = max(130, round(self.width * 0.12))
-            sort_label = "ЧАСТО ИСПОЛЬЗУЕМЫЕ" if self.app_sort_mode == "usage" else "ПО АЛФАВИТУ"
-            sort_w = min(round(self.width * 0.30), round(self.width * 0.34))
-            self.keys.append({
-                "label": sort_label, "action": ("sort_apps",),
-                "x1": self.width - margin - sort_w, "y1": round(self.height * 0.145),
-                "x2": self.width - margin, "y2": round(self.height * 0.145) + search_h,
-            })
             self.keys.extend([
                 {"label": "← НАЗАД", "action": ("apps_page", -1),
                  "x1": margin, "y1": nav_y, "x2": margin + nav_w, "y2": nav_y + nav_h},
@@ -1052,7 +1042,7 @@ class VirtualKeyboard:
                 if len(lines) > max_lines:
                     lines = lines[:max_lines]
                     lines[-1] = lines[-1][:max(1, chars_per_line - 1)] + "…"
-                if self.app_sort_mode == "usage" and len(lines) < max_lines:
+                if len(lines) < max_lines:
                     count = key.get("usage_count", 0)
                     lines.append(f"{count} запусков")
                 label = "\n".join(lines)
@@ -1245,11 +1235,6 @@ class VirtualKeyboard:
             if 0 <= action[1] < len(self.apps):
                 return self._open_app(self.apps[action[1]])
             return False
-        if kind == "sort_apps":
-            self.app_sort_mode = "alphabetical" if self.app_sort_mode == "usage" else "usage"
-            self.apps_page = 0
-            self._draw()
-            return True
         if kind == "apps_page":
             filtered_apps = self._filtered_apps()
             page_count = max(1, (len(filtered_apps) + self.apps_per_page - 1) // self.apps_per_page)
