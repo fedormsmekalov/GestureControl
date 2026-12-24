@@ -4,9 +4,10 @@ import json
 import sys
 
 import cv2
-import mediapipe as mp
 
 from core.config import load_config
+from vision.camera import open_camera, prepare_frame
+from vision.hand_tracking import create_hand_tracker
 from gestures.snap import FingerSnapGesture
 from gestures.fist import FistGesture
 from gestures.scroll import update_scroll_gesture
@@ -28,16 +29,12 @@ def main() -> None:
     snap_gesture = FingerSnapGesture()
     left_fist_gesture = FistGesture()
 
-    camera = cv2.VideoCapture(camera_config["index"])
-    camera.set(cv2.CAP_PROP_FRAME_WIDTH, camera_config["width"])
-    camera.set(cv2.CAP_PROP_FRAME_HEIGHT, camera_config["height"])
-
-    if not camera.isOpened():
+    camera = open_camera(camera_config)
+    if camera is None:
         print("Не удалось открыть камеру. Проверьте camera.index в config.json.")
         return
 
-    mp_hands = mp.solutions.hands
-    mp_drawing = mp.solutions.drawing_utils
+    mp_hands, mp_drawing, hand_tracker = create_hand_tracker(detection_config)
     screen_width = ctypes.windll.user32.GetSystemMetrics(0)
     screen_height = ctypes.windll.user32.GetSystemMetrics(1)
 
@@ -64,21 +61,14 @@ def main() -> None:
         print(f"Не удалось создать переключатель окон: {type(error).__name__}: {error}")
 
     try:
-        with mp_hands.Hands(
-            static_image_mode=False,
-            max_num_hands=2,
-            model_complexity=detection_config["model_complexity"],
-            min_detection_confidence=detection_config["min_detection_confidence"],
-            min_tracking_confidence=detection_config["min_tracking_confidence"],
-        ) as hands:
+        with hand_tracker as hands:
             while True:
                 success, frame = camera.read()
                 if not success:
                     print("Не удалось получить кадр с камеры.")
                     break
 
-                frame = cv2.flip(frame, 1)
-                rgb_frame = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+                frame, rgb_frame = prepare_frame(frame)
                 results = hands.process(rgb_frame)
 
                 snap_detected = False
