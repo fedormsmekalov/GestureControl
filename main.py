@@ -1034,6 +1034,23 @@ class VirtualKeyboard:
         px, py = self._to_canvas_point(screen_x, screen_y)
         self.pointer_positions[pointer_id] = (px, py)
 
+        # Move the yellow left-hand marker on the keyboard canvas itself.
+        # Updating pointer_positions alone only affected the next full redraw,
+        # so the visible marker stayed at its initial coordinates.
+        if pointer_id == "left":
+            pointer_item = self.pointer_items.get("left")
+            if pointer_item is None:
+                pointer_item = self.canvas.create_oval(
+                    px - 8, py - 8, px + 8, py + 8,
+                    fill="#ffcf5a", outline="white", width=2,
+                )
+                self.pointer_items["left"] = pointer_item
+            else:
+                self.canvas.coords(
+                    pointer_item, px - 8, py - 8, px + 8, py + 8
+                )
+            self.canvas.tag_raise(pointer_item)
+
         next_hovered = self._key_index_at(screen_x, screen_y)
         if pointer_id == "right":
             self.hovered_key = next_hovered
