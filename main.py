@@ -11,7 +11,7 @@ from gestures.snap import FingerSnapGesture
 from gestures.fist import FistGesture
 from gestures.scroll import update_scroll_gesture
 from actions.window_switcher import WindowSwitcher
-from input.keyboard import VirtualKeyboard
+from ui.virtual_keyboard import VirtualKeyboard
 from input.mouse import update_mouse_controls, release_mouse_buttons
 
 
