@@ -1,25 +1,5 @@
-MOUSEEVENTF_LEFTDOWN = 0x0002
-MOUSEEVENTF_LEFTUP = 0x0004
-MOUSEEVENTF_RIGHTDOWN = 0x0008
-MOUSEEVENTF_RIGHTUP = 0x0010
-
+"""Windows keyboard input helpers."""
 import ctypes
-import codecs
-import json
-import math
-import os
-import subprocess
-import shutil
-import textwrap
-import sys
-import time
-import winreg
-from pathlib import Path
-
-try:
-    import tkinter as tk
-except ImportError:
-    tk = None
 
 KEYEVENTF_KEYUP = 0x0002
 KEYEVENTF_UNICODE = 0x0004
