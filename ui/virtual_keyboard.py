@@ -360,8 +360,7 @@ class VirtualKeyboard:
             pass
         return records
 
-    @staticmethod
-    def _usage_normalize(value: str) -> str:
+    def _usage_normalize(self, value: str) -> str:
         return "".join(ch for ch in str(value).casefold() if ch.isalnum())
 
     def _app_usage_stats(self, app: dict) -> tuple:
