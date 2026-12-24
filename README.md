@@ -40,6 +40,9 @@ GestureControl/
 ├── main.py                   # Точка входа и координация компонентов
 ├── core/
 │   └── config.py             # Загрузка конфигурации
+├── vision/
+│   ├── camera.py             # Инициализация камеры и подготовка кадров
+│   └── hand_tracking.py      # Инициализация MediaPipe Hands
 ├── gestures/
 │   ├── fist.py               # Кулак и раскрытая ладонь
 │   ├── snap.py               # Finger snap
