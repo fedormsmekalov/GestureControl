@@ -1,16 +1,13 @@
 """Tkinter virtual keyboard overlay and app launcher."""
 import ctypes
-import codecs
 import json
 import math
 import os
 import subprocess
-import struct
 import shutil
 import textwrap
 import sys
 import time
-import winreg
 from pathlib import Path
 
 try:
@@ -75,7 +72,6 @@ class VirtualKeyboard:
         self.apps_per_page = 25
         self.search_query = ""
         self.search_active = False
-        self._usage_counts = {}
         self.hovered_key = None
         self.left_hovered_key = None
         self.flash_tokens = {}
@@ -295,7 +291,6 @@ class VirtualKeyboard:
             pass
 
         self.apps = list(found.values())
-        self._usage_counts = self._read_windows_app_usage()
         self.apps_page = min(self.apps_page, max(0, (len(self._filtered_apps()) - 1) // self.apps_per_page))
 
     def _open_app(self, app: dict) -> bool:
@@ -314,117 +309,17 @@ class VirtualKeyboard:
             print(f"Не удалось запустить {app['name']}: {error}")
             return False
 
-    def _read_windows_app_usage(self) -> list:
-        """Read per-user Windows UserAssist execution statistics."""
-        records = []
-        base = r"Software\Microsoft\Windows\CurrentVersion\Explorer\UserAssist"
-        relevant_guids = {
-            "{cebff5cd-ace2-4f4f-9178-9926f41749ea}",
-            "{f4e57c4b-2036-45f0-a9ab-443bcfe33d9f}",
-        }
-        try:
-            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, base) as root:
-                for index in range(winreg.QueryInfoKey(root)[0]):
-                    try:
-                        guid = winreg.EnumKey(root, index)
-                        if guid.casefold() not in relevant_guids:
-                            continue
-                        count_path = base + "\\" + guid + r"\Count"
-                        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, count_path) as key:
-                            for value_index in range(winreg.QueryInfoKey(key)[1]):
-                                try:
-                                    encoded, data, kind = winreg.EnumValue(key, value_index)
-                                    if kind != winreg.REG_BINARY or not isinstance(data, bytes) or len(data) < 16:
-                                        continue
-                                    decoded = codecs.decode(encoded, "rot_13").casefold().replace("/", "\\").strip()
-                                    if decoded.startswith("ueme_runpath:"):
-                                        decoded = decoded[len("ueme_runpath:"):]
-                                    elif decoded.startswith("ueme_runpidl:"):
-                                        decoded = decoded[len("ueme_runpidl:"):]
-                                    else:
-                                        continue
-                                    if not decoded or decoded.startswith("ueme_"):
-                                        continue
-                                    records.append({
-                                        "path": decoded.strip('"'),
-                                        "runs": struct.unpack_from("<I", data, 4)[0],
-                                        "focus_count": struct.unpack_from("<I", data, 8)[0],
-                                        "focus_ms": struct.unpack_from("<I", data, 12)[0],
-                                        "is_shortcut": guid.casefold() == "{f4e57c4b-2036-45f0-a9ab-443bcfe33d9f}",
-                                    })
-                                except (OSError, ValueError, TypeError, struct.error):
-                                    continue
-                    except OSError:
-                        continue
-        except OSError:
-            pass
-        return records
-
-    def _usage_normalize(self, value: str) -> str:
-        return "".join(ch for ch in str(value).casefold() if ch.isalnum())
-
-    def _app_usage_stats(self, app: dict) -> tuple:
-        """Match Start-menu apps to UserAssist records and return usage metrics."""
-        name = str(app.get("name", "")).casefold().strip()
-        target = str(app.get("target", "")).casefold().replace("/", "\\").strip()
-        target_base = target.rsplit("\\", 1)[-1]
-        target_stem = target_base.rsplit(".", 1)[0]
-        resolved_target = str(app.get("target_path", "")).casefold().replace("/", "\\").strip()
-        resolved_base = resolved_target.rsplit("\\", 1)[-1]
-        resolved_stem = resolved_base.rsplit(".", 1)[0]
-        candidates = {
-            self._usage_normalize(name),
-            self._usage_normalize(target),
-            self._usage_normalize(target_base),
-            self._usage_normalize(target_stem),
-            self._usage_normalize(resolved_target),
-            self._usage_normalize(resolved_base),
-            self._usage_normalize(resolved_stem),
-        }
-        if app.get("kind") == "shortcut":
-            shortcut = Path(target)
-            candidates.add(self._usage_normalize(shortcut.name))
-            candidates.add(self._usage_normalize(shortcut.stem))
-        candidates.discard("")
-
-        best = (0, 0, 0)
-        for record in self._usage_counts:
-            path = record["path"]
-            path_base = path.replace("/", "\\").rsplit("\\", 1)[-1]
-            path_stem = path_base.rsplit(".", 1)[0]
-            path_norm = self._usage_normalize(path)
-            base_norm = self._usage_normalize(path_base)
-            stem_norm = self._usage_normalize(path_stem)
-            matched = (
-                path_norm in candidates
-                or base_norm in candidates
-                or stem_norm in candidates
-                or any(candidate and (path_norm.endswith(candidate) or candidate in path_norm)
-                       for candidate in candidates if len(candidate) >= 5)
-            )
-            if matched:
-                score = (record["runs"], record["focus_ms"], record["focus_count"])
-                if score > best:
-                    best = score
-        return best
-
     def _filtered_apps(self):
+        """Return installed apps alphabetically, applying the current search."""
         query = self.search_query.casefold().strip()
         apps = self.apps
         if query:
-            apps = [app for app in apps
-                    if query in app["name"].casefold()
-                    or any(query in alias for alias in app.get("aliases", ()))]
-        usage = {id(app): self._app_usage_stats(app) for app in apps}
-        return sorted(
-            apps,
-            key=lambda app: (
-                -usage[id(app)][0],
-                -usage[id(app)][1],
-                -usage[id(app)][2],
-                app["name"].casefold(),
-            ),
-        )
+            apps = [
+                app for app in apps
+                if query in app["name"].casefold()
+                or any(query in alias for alias in app.get("aliases", ()))
+            ]
+        return sorted(apps, key=lambda app: app["name"].casefold())
 
     def _build_keys(self) -> None:
         """Build the active keyboard or installed-app view."""
@@ -486,10 +381,8 @@ class VirtualKeyboard:
                 slot_y = top + row * (slot_h + card_gap_y)
                 x1 = slot_x + (slot_w - card_w) // 2
                 y1 = slot_y + (slot_h - card_h) // 2
-                usage_count = self._app_usage_stats(app)[0]
                 self.keys.append({
                     "label": app["name"], "action": ("launch_app", self.apps.index(app)),
-                    "usage_count": usage_count,
                     "x1": x1, "y1": y1, "x2": x1 + card_w, "y2": y1 + card_h,
                 })
             nav_y = round(self.height * 0.88)
@@ -641,9 +534,6 @@ class VirtualKeyboard:
                 if len(lines) > max_lines:
                     lines = lines[:max_lines]
                     lines[-1] = lines[-1][:max(1, chars_per_line - 1)] + "…"
-                if len(lines) < max_lines:
-                    count = key.get("usage_count", 0)
-                    lines.append(f"{count} запусков")
                 label = "\n".join(lines)
             text = self.canvas.create_text(
                 (key["x1"] + key["x2"]) // 2,
